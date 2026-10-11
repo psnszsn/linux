@@ -59,9 +59,12 @@
 #define REG_MMU_WR_LEN_CTRL			0x054
 #define F_MMU_WR_THROT_DIS_MASK			(BIT(5) | BIT(21))
 
+#define REG_MMU_TBW_ID				0x0a0
+
 #define REG_MMU_CTRL_REG			0x110
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR		(2 << 4)
 #define F_MMU_PREFETCH_RT_REPLACE_MOD		BIT(4)
+#define F_MMU_SYNC_INVLDT_EN			BIT(3)
 #define F_MMU_TF_PROT_TO_PROGRAM_ADDR_MT8173	(2 << 5)
 
 #define REG_MMU_IVRP_PADDR			0x114
@@ -149,6 +152,17 @@
 #define INT_ID_PORT_WIDTH_6		BIT(19)
 #define CFG_IFA_MASTER_IN_ATF		BIT(20)
 #define DL_WITH_MULTI_LARB		BIT(21)
+/* The secure world routes the masters' ports, never configure them. */
+#define SKIP_CFG_PORT			BIT(22)
+/*
+ * The IOMMU is shared with the secure world, which owns its secure bank,
+ * and was already in use by the bootloader.
+ */
+#define IOMMU_SEC_EN			BIT(23)
+/* The full TLB invalidation completes through CPE_DONE too. */
+#define TLB_SYNC_EN			BIT(24)
+/* Link each master to the IOMMU: it has no SMI larbs to do that. */
+#define DL_WITH_CONSUMER		BIT(25)
 
 #define MTK_IOMMU_HAS_FLAG_MASK(pdata, _x, mask)	\
 				((((pdata)->flags) & (mask)) == (_x))
@@ -158,6 +172,18 @@
 							MTK_IOMMU_TYPE_MASK)
 
 #define MTK_INVALID_LARBID		MTK_LARB_NR_MAX
+
+/*
+ * IOMMU_SEC_EN: the secure world (TF-A) owns bank 4 and manages it on
+ * MTK_SIP_KERNEL_IOMMU_CONTROL with
+ * x1 = type[31:24] | id[23:16] | bank[15:8] | command[7:0].
+ * The display IOMMU is the MM IOMMU (type 0) number 0.
+ */
+#define MTK_IOMMU_SEC_BANK		4
+#define MTK_IOMMU_SEC_CMD(cmd)		(MTK_IOMMU_SEC_BANK << 8 | (cmd))
+#define MTK_IOMMU_SEC_BANK_INIT		0
+#define MTK_IOMMU_SEC_BANK_BACKUP	2
+#define MTK_IOMMU_SEC_BANK_RESTORE	3
 
 #define MTK_LARB_COM_MAX	8
 #define MTK_LARB_SUBCOM_MAX	8
@@ -169,6 +195,7 @@ enum mtk_iommu_plat {
 	M4U_MT2712,
 	M4U_MT6779,
 	M4U_MT6795,
+	M4U_MT6878,
 	M4U_MT8167,
 	M4U_MT8173,
 	M4U_MT8183,
@@ -191,6 +218,7 @@ struct mtk_iommu_suspend_reg {
 	u32			ctrl_reg;
 	u32			vld_pa_rng;
 	u32			wr_len_ctrl;
+	u32			tbw_id;
 
 	u32			int_control[MTK_IOMMU_BANK_MAX];
 	u32			int_main_control[MTK_IOMMU_BANK_MAX];
@@ -279,6 +307,8 @@ struct mtk_iommu_data {
 	struct list_head		hw_list_head;
 	struct list_head		list;
 	struct mtk_smi_larb_iommu	larb_imu[MTK_LARB_NR_MAX];
+
+	bool				sec_bank_ready; /* IOMMU_SEC_EN */
 };
 
 struct mtk_iommu_domain {
@@ -307,7 +337,7 @@ static void mtk_iommu_unbind(struct device *dev)
 
 static const struct iommu_ops mtk_iommu_ops;
 
-static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int bankid);
+static int mtk_iommu_hw_init(struct mtk_iommu_data *data, unsigned int bankid);
 
 #define MTK_IOMMU_TLB_ADDR(iova) ({					\
 	dma_addr_t _addr = iova;					\
@@ -348,6 +378,11 @@ static LIST_HEAD(m4ulist);	/* List all the M4U HWs */
 
 static const struct mtk_iommu_iova_region single_domain[] = {
 	{.iova_base = 0,		.size = MTK_IOMMU_IOVA_SZ_4G},
+};
+
+/* MT6878 display IOMMU: one 16 GiB normal region */
+static const struct mtk_iommu_iova_region mt6878_single_domain[] = {
+	{ .iova_base = SZ_4K,	.size = SZ_4G * 4ULL - SZ_4K },
 };
 
 #define MT8192_MULTI_REGION_NR_MAX	6
@@ -391,14 +426,27 @@ static void mtk_iommu_tlb_flush_all(struct mtk_iommu_data *data)
 {
 	/* Tlb flush all always is in bank0. */
 	struct mtk_iommu_bank_data *bank = &data->bank[0];
+	bool sync = MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN);
 	void __iomem *base = bank->base;
 	unsigned long flags;
+	int ret = 0;
+	u32 tmp;
 
 	spin_lock_irqsave(&bank->tlb_lock, flags);
+	if (sync)
+		writel_relaxed(0, base + REG_MMU_CPE_DONE);
 	writel_relaxed(F_INVLD_EN1 | F_INVLD_EN0, base + data->plat_data->inv_sel_reg);
 	writel_relaxed(F_ALL_INVLD, base + REG_MMU_INVALIDATE);
 	wmb(); /* Make sure the tlb flush all done */
+	if (sync) {
+		ret = readl_poll_timeout_atomic(base + REG_MMU_CPE_DONE,
+						tmp, tmp != 0, 10, 1000);
+		writel_relaxed(0, base + REG_MMU_CPE_DONE);
+	}
 	spin_unlock_irqrestore(&bank->tlb_lock, flags);
+
+	if (ret)
+		dev_warn_ratelimited(data->dev, "TLB flush all timed out\n");
 }
 
 static void mtk_iommu_tlb_flush_range_sync(unsigned long iova, size_t size,
@@ -603,6 +651,9 @@ static int mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 	struct arm_smccc_res res;
 	int i, ret = 0;
 
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SKIP_CFG_PORT))
+		return 0;
+
 	for (i = 0; i < fwspec->num_ids; ++i) {
 		portid = MTK_M4U_TO_PORT(fwspec->ids[i]);
 		portid_msk |= BIT(portid);
@@ -650,6 +701,42 @@ static int mtk_iommu_config(struct mtk_iommu_data *data, struct device *dev,
 				portid_msk, ret);
 	}
 	return ret;
+}
+
+static int mtk_iommu_sec_bank_cmd(struct mtk_iommu_data *data, unsigned int cmd)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(MTK_SIP_KERNEL_IOMMU_CONTROL, MTK_IOMMU_SEC_CMD(cmd),
+		      0, 0, 0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_err(data->dev, "secure bank command %u failed: %ld\n",
+			cmd, (long)res.a0);
+		return -EIO;
+	}
+	return 0;
+}
+
+static void mtk_iommu_bank_int_enable(const struct mtk_iommu_bank_data *bank)
+{
+	u32 regval;
+
+	regval = F_L2_MULIT_HIT_EN |
+		F_TABLE_WALK_FAULT_INT_EN |
+		F_PREETCH_FIFO_OVERFLOW_INT_EN |
+		F_MISS_FIFO_OVERFLOW_INT_EN |
+		F_PREFETCH_FIFO_ERR_INT_EN |
+		F_MISS_FIFO_ERR_INT_EN;
+	writel_relaxed(regval, bank->base + REG_MMU_INT_CONTROL0);
+
+	regval = F_INT_TRANSLATION_FAULT |
+		F_INT_MAIN_MULTI_HIT_FAULT |
+		F_INT_INVALID_PA_FAULT |
+		F_INT_ENTRY_REPLACEMENT_FAULT |
+		F_INT_TLB_MISS_FAULT |
+		F_INT_MISS_TRANSACTION_FIFO_FAULT |
+		F_INT_PRETETCH_TRANSATION_FIFO_FAULT;
+	writel_relaxed(regval, bank->base + REG_MMU_INT_MAIN_CONTROL);
 }
 
 static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
@@ -767,6 +854,15 @@ static int mtk_iommu_attach_device(struct iommu_domain *domain,
 		}
 		bank->m4u_dom = dom;
 		writel(dom->cfg.arm_v7s_cfg.ttbr, bank->base + REG_MMU_PT_BASE_ADDR);
+
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN)) {
+			/*
+			 * Drop what the bootloader's page table left in the
+			 * TLB, then unmask the fault interrupts.
+			 */
+			mtk_iommu_tlb_flush_all(data);
+			mtk_iommu_bank_int_enable(bank);
+		}
 
 		pm_runtime_put(m4udev);
 	}
@@ -887,6 +983,17 @@ static struct iommu_device *mtk_iommu_probe_device(struct device *dev)
 	unsigned long larbid_msk = 0;
 	unsigned int larbid, larbidx, i;
 
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DL_WITH_CONSUMER)) {
+		/* Order the master's PM before the IOMMU's. */
+		link = device_link_add(dev, data->dev, DL_FLAG_PM_RUNTIME |
+				       DL_FLAG_STATELESS | DL_FLAG_RPM_ACTIVE);
+		if (!link) {
+			dev_err(dev, "Unable to link %s\n", dev_name(data->dev));
+			return ERR_PTR(-ENODEV);
+		}
+		return &data->iommu;
+	}
+
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
 		return &data->iommu;
 
@@ -947,6 +1054,10 @@ static void mtk_iommu_release_device(struct device *dev)
 	unsigned long larbid_msk = 0;
 
 	data = dev_iommu_priv_get(dev);
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, DL_WITH_CONSUMER)) {
+		device_link_remove(dev, data->dev);
+		return;
+	}
 	if (!MTK_IOMMU_IS_TYPE(data->plat_data, MTK_IOMMU_TYPE_MM))
 		return;
 
@@ -1080,10 +1191,12 @@ static const struct iommu_ops mtk_iommu_ops = {
 	}
 };
 
-static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int bankid)
+static int mtk_iommu_hw_init(struct mtk_iommu_data *data, unsigned int bankid)
 {
 	const struct mtk_iommu_bank_data *bankx = &data->bank[bankid];
 	const struct mtk_iommu_bank_data *bank0 = &data->bank[0];
+	bool sec = MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN);
+	int ret;
 	u32 regval;
 
 	/*
@@ -1096,6 +1209,8 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 	} else {
 		regval = readl_relaxed(bank0->base + REG_MMU_CTRL_REG);
 		regval |= F_MMU_TF_PROT_TO_PROGRAM_ADDR;
+		if (MTK_IOMMU_HAS_FLAG(data->plat_data, TLB_SYNC_EN))
+			regval |= F_MMU_SYNC_INVLDT_EN;
 	}
 	writel_relaxed(regval, bank0->base + REG_MMU_CTRL_REG);
 
@@ -1132,23 +1247,17 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 	}
 	writel_relaxed(regval, bank0->base + REG_MMU_MISC_CTRL);
 
-	/* Independent settings for each bank */
-	regval = F_L2_MULIT_HIT_EN |
-		F_TABLE_WALK_FAULT_INT_EN |
-		F_PREETCH_FIFO_OVERFLOW_INT_EN |
-		F_MISS_FIFO_OVERFLOW_INT_EN |
-		F_PREFETCH_FIFO_ERR_INT_EN |
-		F_MISS_FIFO_ERR_INT_EN;
-	writel_relaxed(regval, bankx->base + REG_MMU_INT_CONTROL0);
-
-	regval = F_INT_TRANSLATION_FAULT |
-		F_INT_MAIN_MULTI_HIT_FAULT |
-		F_INT_INVALID_PA_FAULT |
-		F_INT_ENTRY_REPLACEMENT_FAULT |
-		F_INT_TLB_MISS_FAULT |
-		F_INT_MISS_TRANSACTION_FIFO_FAULT |
-		F_INT_PRETETCH_TRANSATION_FIFO_FAULT;
-	writel_relaxed(regval, bankx->base + REG_MMU_INT_MAIN_CONTROL);
+	/*
+	 * Independent settings for each bank. A bank still translating with
+	 * the bootloader's page table only gets its fault interrupts once
+	 * our page table is installed and the TLB flushed.
+	 */
+	if (sec) {
+		writel_relaxed(0, bankx->base + REG_MMU_INT_CONTROL0);
+		writel_relaxed(0, bankx->base + REG_MMU_INT_MAIN_CONTROL);
+	} else {
+		mtk_iommu_bank_int_enable(bankx);
+	}
 
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, HAS_LEGACY_IVRP_PADDR))
 		regval = (data->protect_base >> 1) | (data->enable_4GB << 31);
@@ -1156,6 +1265,14 @@ static int mtk_iommu_hw_init(const struct mtk_iommu_data *data, unsigned int ban
 		regval = lower_32_bits(data->protect_base) |
 			 upper_32_bits(data->protect_base);
 	writel_relaxed(regval, bankx->base + REG_MMU_IVRP_PADDR);
+
+	/* The secure bank is initialized once, before our page table is set. */
+	if (sec && !bankid && !data->sec_bank_ready) {
+		ret = mtk_iommu_sec_bank_cmd(data, MTK_IOMMU_SEC_BANK_INIT);
+		if (ret)
+			return ret;
+		data->sec_bank_ready = true;
+	}
 
 	if (devm_request_irq(bankx->parent_dev, bankx->irq, mtk_iommu_isr, 0,
 			     dev_name(bankx->parent_dev), (void *)bankx)) {
@@ -1422,6 +1539,16 @@ static int mtk_iommu_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, data);
 	mutex_init(&data->mutex);
 
+	/*
+	 * The secure world may use the IOMMU at any time, keep it powered
+	 * while the system runs. It is only suspended in system sleep.
+	 */
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN)) {
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret)
+			goto out_runtime_disable;
+	}
+
 	if (MTK_IOMMU_HAS_FLAG(data->plat_data, SHARE_PGTABLE)) {
 		list_add_tail(&data->list, data->plat_data->hw_list);
 		data->hw_list = data->plat_data->hw_list;
@@ -1459,6 +1586,8 @@ out_list_del:
 		for (i = 0; i < MTK_LARB_NR_MAX; i++)
 			put_device(data->larb_imu[i].dev);
 	}
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN))
+		pm_runtime_put_sync(dev);
 out_runtime_disable:
 	pm_runtime_disable(dev);
 	return ret;
@@ -1482,6 +1611,8 @@ static void mtk_iommu_remove(struct platform_device *pdev)
 		for (i = 0; i < MTK_LARB_NR_MAX; i++)
 			put_device(data->larb_imu[i].dev);
 	}
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN))
+		pm_runtime_put_sync(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	for (i = 0; i < data->plat_data->banks_num; i++) {
 		bank = &data->bank[i];
@@ -1491,12 +1622,28 @@ static void mtk_iommu_remove(struct platform_device *pdev)
 	}
 }
 
+static void __maybe_unused mtk_iommu_restore_int(struct mtk_iommu_data *data)
+{
+	struct mtk_iommu_suspend_reg *reg = &data->reg;
+	void __iomem *base;
+	int i = 0;
+
+	do {
+		if (!data->plat_data->banks_enable[i] || !data->bank[i].m4u_dom)
+			continue;
+		base = data->bank[i].base;
+		writel_relaxed(reg->int_control[i], base + REG_MMU_INT_CONTROL0);
+		writel_relaxed(reg->int_main_control[i], base + REG_MMU_INT_MAIN_CONTROL);
+	} while (++i < data->plat_data->banks_num);
+}
+
 static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 {
 	struct mtk_iommu_data *data = dev_get_drvdata(dev);
 	struct mtk_iommu_suspend_reg *reg = &data->reg;
+	bool sec = MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN);
 	void __iomem *base;
-	int i = 0;
+	int ret, i = 0;
 
 	base = data->bank[i].base;
 	reg->wr_len_ctrl = readl_relaxed(base + REG_MMU_WR_LEN_CTRL);
@@ -1504,6 +1651,9 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 	reg->dcm_dis = readl_relaxed(base + REG_MMU_DCM_DIS);
 	reg->ctrl_reg = readl_relaxed(base + REG_MMU_CTRL_REG);
 	reg->vld_pa_rng = readl_relaxed(base + REG_MMU_VLD_PA_RNG);
+	/* The table walk bus ID is set up by the bootloader. */
+	if (sec)
+		reg->tbw_id = readl_relaxed(base + REG_MMU_TBW_ID);
 	do {
 		if (!data->plat_data->banks_enable[i])
 			continue;
@@ -1511,7 +1661,23 @@ static int __maybe_unused mtk_iommu_runtime_suspend(struct device *dev)
 		reg->int_control[i] = readl_relaxed(base + REG_MMU_INT_CONTROL0);
 		reg->int_main_control[i] = readl_relaxed(base + REG_MMU_INT_MAIN_CONTROL);
 		reg->ivrp_paddr[i] = readl_relaxed(base + REG_MMU_IVRP_PADDR);
+		if (sec) {
+			/* No fault interrupt until the context is restored. */
+			writel(0, base + REG_MMU_INT_CONTROL0);
+			writel(0, base + REG_MMU_INT_MAIN_CONTROL);
+			synchronize_irq(data->bank[i].irq);
+		}
 	} while (++i < data->plat_data->banks_num);
+
+	if (data->sec_bank_ready) {
+		ret = mtk_iommu_sec_bank_cmd(data, MTK_IOMMU_SEC_BANK_BACKUP);
+		if (ret) {
+			/* Stay powered with the context we still have. */
+			mtk_iommu_restore_int(data);
+			return ret;
+		}
+	}
+
 	clk_disable_unprepare(data->bclk);
 	return 0;
 }
@@ -1520,6 +1686,7 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 {
 	struct mtk_iommu_data *data = dev_get_drvdata(dev);
 	struct mtk_iommu_suspend_reg *reg = &data->reg;
+	bool sec = MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN);
 	struct mtk_iommu_domain *m4u_dom;
 	void __iomem *base;
 	int ret, i = 0;
@@ -1532,12 +1699,15 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 
 	/*
 	 * Uppon first resume, only enable the clk and return, since the values of the
-	 * registers are not yet set.
+	 * registers are not yet set. With IOMMU_SEC_EN, the bootloader left
+	 * them set: wait for bank0's hardware initialization instead.
 	 */
-	if (!reg->wr_len_ctrl)
+	if (sec ? !data->bank[0].m4u_dom : !reg->wr_len_ctrl)
 		return 0;
 
 	base = data->bank[i].base;
+	if (sec)
+		writel_relaxed(reg->tbw_id, base + REG_MMU_TBW_ID);
 	writel_relaxed(reg->wr_len_ctrl, base + REG_MMU_WR_LEN_CTRL);
 	writel_relaxed(reg->misc_ctrl, base + REG_MMU_MISC_CTRL);
 	writel_relaxed(reg->dcm_dis, base + REG_MMU_DCM_DIS);
@@ -1548,11 +1718,18 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 		if (!data->plat_data->banks_enable[i] || !m4u_dom)
 			continue;
 		base = data->bank[i].base;
-		writel_relaxed(reg->int_control[i], base + REG_MMU_INT_CONTROL0);
-		writel_relaxed(reg->int_main_control[i], base + REG_MMU_INT_MAIN_CONTROL);
+		if (!sec) {
+			writel_relaxed(reg->int_control[i], base + REG_MMU_INT_CONTROL0);
+			writel_relaxed(reg->int_main_control[i],
+				       base + REG_MMU_INT_MAIN_CONTROL);
+		}
 		writel_relaxed(reg->ivrp_paddr[i], base + REG_MMU_IVRP_PADDR);
 		writel(m4u_dom->cfg.arm_v7s_cfg.ttbr, base + REG_MMU_PT_BASE_ADDR);
 	} while (++i < data->plat_data->banks_num);
+
+	/* A failure only affects the secure world's bank, carry on. */
+	if (data->sec_bank_ready)
+		mtk_iommu_sec_bank_cmd(data, MTK_IOMMU_SEC_BANK_RESTORE);
 
 	/*
 	 * Users may allocate dma buffer before they call pm_runtime_get,
@@ -1560,6 +1737,9 @@ static int __maybe_unused mtk_iommu_runtime_resume(struct device *dev)
 	 * Thus, make sure to update the tlb after each PM resume.
 	 */
 	mtk_iommu_tlb_flush_all(data);
+
+	if (sec)
+		mtk_iommu_restore_int(data);
 	return 0;
 }
 
@@ -1605,6 +1785,19 @@ static const struct mtk_iommu_plat_data mt6795_data = {
 	.iova_region  = single_domain,
 	.iova_region_nr = ARRAY_SIZE(single_domain),
 	.larbid_remap = {{0}, {1}, {2}, {3}, {4}}, /* Linear mapping. */
+};
+
+static const struct mtk_iommu_plat_data mt6878_data_disp = {
+	.m4u_plat	= M4U_MT6878,
+	.flags		= OUT_ORDER_WR_EN | IOVA_34_EN | PGTABLE_PA_35_EN |
+			  MTK_IOMMU_TYPE_INFRA | CFG_IFA_MASTER_IN_ATF |
+			  SKIP_CFG_PORT | IOMMU_SEC_EN | TLB_SYNC_EN |
+			  DL_WITH_CONSUMER,
+	.inv_sel_reg	= REG_MMU_INV_SEL_GEN2,
+	.banks_num	= 1,
+	.banks_enable	= {true},
+	.iova_region	= mt6878_single_domain,
+	.iova_region_nr	= ARRAY_SIZE(mt6878_single_domain),
 };
 
 static const unsigned int mt8192_larb_region_msk[MT8192_MULTI_REGION_NR_MAX][MTK_LARB_NR_MAX] = {
@@ -1908,6 +2101,7 @@ static const struct of_device_id mtk_iommu_of_ids[] = {
 	{ .compatible = "mediatek,mt2712-m4u", .data = &mt2712_data},
 	{ .compatible = "mediatek,mt6779-m4u", .data = &mt6779_data},
 	{ .compatible = "mediatek,mt6795-m4u", .data = &mt6795_data},
+	{ .compatible = "mediatek,mt6878-disp-iommu", .data = &mt6878_data_disp},
 	{ .compatible = "mediatek,mt6893-iommu-mm", .data = &mt6893_data},
 	{ .compatible = "mediatek,mt8167-m4u", .data = &mt8167_data},
 	{ .compatible = "mediatek,mt8173-m4u", .data = &mt8173_data},
