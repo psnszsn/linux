@@ -28,7 +28,11 @@ struct mt7921a_dev {
 	u32 cal_offset;
 	u32 cal_len;
 
+	/* serialises the CONN_INFRA off domain wake requests */
+	struct mutex conninfra_lock;
+
 	int irq;
+	int ccif_irq;
 
 	/* WFSYS powered: its registers are reachable */
 	bool wf_on;

@@ -62,6 +62,9 @@
 #define MT_SOC_CKGEN_COEX_1_SET		0x012074
 #define MT_SOC_CKGEN_COEX_1_CLR		0x012078
 #define  MT_SOC_CKGEN_COEX_1_PTA	0x00000101
+#define MT_SOC_CCIF4_PCCIF_RCHNUM	0x03d010
+#define  MT_SOC_CCIF_SUBSYS_RESET	BIT(1)
+#define  MT_SOC_CCIF_WHOLE_RESET	BIT(2)
 #define MT_SOC_CCIF4_PCCIF_ACK		0x03d014
 #define  MT_SOC_CCIF_ACK_ALL		GENMASK(7, 0)
 #define MT_SOC_CONN_HOST_LPCTL		0x060010
@@ -320,17 +323,19 @@ static u32 mt7921a_rmw(struct mt76_dev *mdev, u32 offset, u32 mask, u32 val)
 static void mt7921a_conninfra_sleep(struct mt792x_dev *dev)
 {
 	soc_rmw(dev, MT_SOC_CONN_HOST_WAKEUP_WF, BIT(0), 0);
+	mutex_unlock(&to_mt7921a(dev)->conninfra_lock);
 }
 
 /*
  * Keep the CONN_INFRA off domain awake for the Wi-Fi function, until
- * mt7921a_conninfra_sleep().
+ * mt7921a_conninfra_sleep(). The firmware interrupt thread does it too.
  */
 static int mt7921a_conninfra_wakeup(struct mt792x_dev *dev)
 {
 	u32 val;
 	int ret;
 
+	mutex_lock(&to_mt7921a(dev)->conninfra_lock);
 	soc_rmw(dev, MT_SOC_CONN_HOST_WAKEUP_WF, 0, BIT(0));
 	/* the version reads valid too early */
 	usleep_range(200, 300);
@@ -896,6 +901,7 @@ static void mt7921a_hif_stop(struct mt792x_dev *dev)
 	int i;
 
 	disable_irq(sdev->irq);
+	disable_irq(sdev->ccif_irq);
 	tasklet_disable(&dev->mt76.irq_tasklet);
 	dev->bus_ops->wr(&dev->mt76, dev->irq_map->host_irq_enable, 0);
 
@@ -920,6 +926,7 @@ static void mt7921a_hif_start(struct mt792x_dev *dev)
 	mt76_worker_enable(&dev->mt76.tx_worker);
 
 	tasklet_enable(&dev->mt76.irq_tasklet);
+	enable_irq(sdev->ccif_irq);
 	enable_irq(sdev->irq);
 
 	local_bh_disable();
@@ -1014,6 +1021,31 @@ static int mt7921a_mac_reset(struct mt792x_dev *dev)
 	return __mt7921_start(&dev->phy);
 }
 
+/*
+ * The firmware raises the software interrupt to ask for a reset after an
+ * assert. It also signals log events, which are not used.
+ */
+static irqreturn_t mt7921a_ccif_irq(int irq, void *data)
+{
+	struct mt792x_dev *dev = data;
+	u32 status;
+
+	if (mt7921a_conninfra_wakeup(dev))
+		return IRQ_NONE;
+
+	status = soc_rr(dev, MT_SOC_CCIF4_PCCIF_RCHNUM);
+	soc_wr(dev, MT_SOC_CCIF4_PCCIF_ACK, status);
+	mt7921a_conninfra_sleep(dev);
+
+	if (status & (MT_SOC_CCIF_SUBSYS_RESET | MT_SOC_CCIF_WHOLE_RESET)) {
+		dev_err(dev->mt76.dev, "firmware reset request: %x\n", status);
+		dev->fw_assert = true;
+		mt792x_reset(&dev->mt76);
+	}
+
+	return status ? IRQ_HANDLED : IRQ_NONE;
+}
+
 static void mt7921a_release_mem(void *data)
 {
 	of_reserved_mem_device_release(data);
@@ -1071,7 +1103,7 @@ static int mt7921a_probe(struct platform_device *pdev)
 	void __iomem *regs, *wfsys;
 	struct resource *res;
 	const char *nvram;
-	int irq, ret;
+	int irq, ccif_irq, ret;
 	u8 features;
 
 	consys = devm_mtk_consys_get(dev);
@@ -1095,6 +1127,10 @@ static int mt7921a_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+
+	ccif_irq = platform_get_irq(pdev, 1);
+	if (ccif_irq < 0)
+		return ccif_irq;
 
 	regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
 	if (IS_ERR(regs))
@@ -1123,6 +1159,8 @@ static int mt7921a_probe(struct platform_device *pdev)
 	sdev->conn = mtk_consys_get_regmap(consys);
 	sdev->wfsys = wfsys;
 	sdev->irq = irq;
+	sdev->ccif_irq = ccif_irq;
+	mutex_init(&sdev->conninfra_lock);
 	platform_set_drvdata(pdev, mdev);
 
 	nvram = of_device_get_match_data(dev);
@@ -1177,9 +1215,14 @@ static int mt7921a_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_wf_stop;
 
-	ret = mt7921a_dma_init(mdev);
+	ret = devm_request_threaded_irq(dev, ccif_irq, NULL, mt7921a_ccif_irq,
+					IRQF_ONESHOT, KBUILD_MODNAME, mdev);
 	if (ret)
 		goto err_free_irq;
+
+	ret = mt7921a_dma_init(mdev);
+	if (ret)
+		goto err_free_ccif_irq;
 
 	sdev->hif_on = true;
 
@@ -1192,6 +1235,8 @@ static int mt7921a_probe(struct platform_device *pdev)
 err_dma_cleanup:
 	mt7921a_hw_stop(mdev);
 	mt7921a_dma_free(mdev);
+err_free_ccif_irq:
+	devm_free_irq(dev, ccif_irq, mdev);
 err_free_irq:
 	devm_free_irq(dev, irq, mdev);
 err_wf_stop:
@@ -1223,6 +1268,7 @@ static void mt7921a_remove(struct platform_device *pdev)
 
 	set_bit(MT76_REMOVED, &dev->mphy.state);
 	devm_free_irq(&pdev->dev, sdev->irq, dev);
+	devm_free_irq(&pdev->dev, sdev->ccif_irq, dev);
 
 	mt7921a_dma_free(dev);
 	skb_queue_purge(&dev->mt76.mcu.res_q);
