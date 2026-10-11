@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: (GPL-2.0 OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6878-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Clock Controllers
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  Clock controllers of the MediaTek MT6878 SoC.
+
+  The apmixedsys provides the PLLs. The main, universal and multimedia PLLs
+  are shared with remote processors and are switched through the hardware
+  voter (HWV), a fixed-function block which aggregates the enable votes of
+  all processors.
+
+  The infracfg_ao, mmsys0, mdpsys, mminfra_config and camera subsystem
+  controllers provide clock gates. The mminfra_config GCE gates are also
+  switched through the hardware voter.
+
+  The clock IDs are defined in
+  include/dt-bindings/clock/mediatek,mt6878-clock.h.
+
+properties:
+  compatible:
+    minItems: 1
+    items:
+      - enum:
+          - mediatek,mt6878-apmixedsys
+          - mediatek,mt6878-cam-vcore
+          - mediatek,mt6878-camsys-main
+          - mediatek,mt6878-camsys-mraw
+          - mediatek,mt6878-camsys-rawa
+          - mediatek,mt6878-camsys-rawb
+          - mediatek,mt6878-camsys-yuva
+          - mediatek,mt6878-camsys-yuvb
+          - mediatek,mt6878-infracfg-ao
+          - mediatek,mt6878-mdpsys
+          - mediatek,mt6878-mminfra-config
+          - mediatek,mt6878-mmsys0
+      - const: syscon
+
+  reg:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+  power-domains:
+    maxItems: 1
+
+  mediatek,hardware-voter:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the hardware voter (HWV) syscon, through which this
+      processor votes for the shared PLLs or gates.
+
+required:
+  - compatible
+  - reg
+  - '#clock-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            enum:
+              - mediatek,mt6878-apmixedsys
+              - mediatek,mt6878-mminfra-config
+    then:
+      required:
+        - mediatek,hardware-voter
+    else:
+      properties:
+        mediatek,hardware-voter: false
+
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: mediatek,mt6878-mminfra-config
+    then:
+      properties:
+        power-domains: false
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@1e800000 {
+        compatible = "mediatek,mt6878-mminfra-config", "syscon";
+        reg = <0x1e800000 0x1000>;
+        #clock-cells = <1>;
+        power-domains = <&spm 7>;
+        mediatek,hardware-voter = <&hwv>;
+    };
