@@ -46,6 +46,10 @@ extern bool mt6878_mm_proc_off;
 #define MT6878_PROT_EN_DRAMC_STA_0_CLR	0x0cc8
 #define MT6878_PROT_EN_DRAMC_STA_0_RDY	0x0ccc
 
+#define MT6878_NEMI_PROT_EN_GLITCH_SET	0x0084
+#define MT6878_NEMI_PROT_EN_GLITCH_CLR	0x0088
+#define MT6878_NEMI_PROT_EN_GLITCH_RDY	0x008c
+
 #define MT6878_VLP_TOPAXI_PROTECTEN_SET	0x0214
 #define MT6878_VLP_TOPAXI_PROTECTEN_CLR	0x0218
 #define MT6878_VLP_TOPAXI_PROTECTEN_STA	0x0220
@@ -124,6 +128,33 @@ static enum scpsys_bus_prot_block scpsys_bus_prot_blocks_mt6878[] = {
 };
 
 static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
+	/*
+	 * The boot loader leaves the modem on. Its driver takes the domain
+	 * over, keeps it on while the modem runs, including in system sleep,
+	 * and switches it off otherwise. Only the first power acknowledge
+	 * of the modem is valid, and the reset is left to the modem.
+	 */
+	[MT6878_POWER_DOMAIN_MD] = {
+		.name = "md",
+		.sta_mask = MT6878_PWR_ACK,
+		.ctl_offs = 0xe00,
+		.pwr_sta_offs = 0xe00,
+		.pwr_sta2nd_offs = 0xe00,
+		.ext_buck_iso_offs = 0xf24,
+		.ext_buck_iso_mask = GENMASK(1, 0),
+		.bp_cfg = {
+			MT6878_BP(BUS_PROT_WR, BIT(9), INFRASYS_STA_1),
+			MT6878_BP(BUS_PROT_WR, BIT(11), INFRASYS_STA_0),
+			BUS_PROT_WR(NEMI, BIT(6) | BIT(7),
+				    MT6878_NEMI_PROT_EN_GLITCH_SET,
+				    MT6878_NEMI_PROT_EN_GLITCH_CLR,
+				    MT6878_NEMI_PROT_EN_GLITCH_RDY),
+		},
+		.caps = MTK_SCPD_MODEM_PWRSEQ | MTK_SCPD_EXT_BUCK_ISO |
+			MTK_SCPD_EXT_BUCK_ISO_AFTER_OFF |
+			MTK_SCPD_SKIP_RESET_B | MTK_SCPD_ACTIVE_WAKEUP |
+			MT6878_DEFAULT_OFF,
+	},
 	[MT6878_POWER_DOMAIN_CONN] = {
 		MT6878_DOMAIN("conn", 0xe04, MT6878_DEFAULT_OFF),
 		.bp_cfg = {
