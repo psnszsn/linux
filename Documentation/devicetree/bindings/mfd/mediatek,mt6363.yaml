@@ -33,17 +33,16 @@ properties:
     const: 2
 
   "#address-cells":
+    const: 1
+
+  "#size-cells":
     const: 0
 
   keys:
     $ref: /schemas/input/mediatek,pmic-keys.yaml#
 
-  regulators:
-    type: object
-    description:
-      Constraints for the PMIC regulators that are controlled by the
-      connectivity subsystem driver.
-    additionalProperties: true
+  regulators@30:
+    $ref: /schemas/regulator/mediatek,mt6363-regulator.yaml#
 
 required:
   - compatible
@@ -70,7 +69,8 @@ examples:
             interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
             interrupt-controller;
             #interrupt-cells = <2>;
-            #address-cells = <0>;
+            #address-cells = <1>;
+            #size-cells = <0>;
 
             keys {
                 compatible = "mediatek,mt6363-keys";
@@ -82,6 +82,16 @@ examples:
 
                 home {
                     linux,keycodes = <KEY_HOMEPAGE>;
+                };
+            };
+
+            regulators@30 {
+                compatible = "mediatek,mt6363-regulator";
+                reg = <0x30>;
+
+                vcn13 {
+                    regulator-min-microvolt = <900000>;
+                    regulator-max-microvolt = <1810000>;
                 };
             };
         };
