@@ -464,6 +464,27 @@ void mtk_clk_unregister_dividers(const struct mtk_clk_divider *mcds, int num,
 }
 EXPORT_SYMBOL_GPL(mtk_clk_unregister_dividers);
 
+#define MTK_CLK_DESC_MAX_ID(_mcd, _clks, _num, _max)			\
+	do {								\
+		for (size_t __i = 0; __i < (_mcd)->_num; __i++)		\
+			(_max) = max_t(int, (_max), (_mcd)->_clks[__i].id + 1); \
+	} while (0)
+
+/* Clock IDs may be sparse: size the provider by the highest ID, not by count. */
+static int mtk_clk_desc_num_clks(const struct mtk_clk_desc *mcd)
+{
+	int num = 0;
+
+	MTK_CLK_DESC_MAX_ID(mcd, clks, num_clks, num);
+	MTK_CLK_DESC_MAX_ID(mcd, composite_clks, num_composite_clks, num);
+	MTK_CLK_DESC_MAX_ID(mcd, fixed_clks, num_fixed_clks, num);
+	MTK_CLK_DESC_MAX_ID(mcd, factor_clks, num_factor_clks, num);
+	MTK_CLK_DESC_MAX_ID(mcd, mux_clks, num_mux_clks, num);
+	MTK_CLK_DESC_MAX_ID(mcd, divider_clks, num_divider_clks, num);
+
+	return num;
+}
+
 static int __mtk_clk_simple_probe(struct platform_device *pdev,
 				  struct device_node *node)
 {
@@ -509,11 +530,7 @@ static int __mtk_clk_simple_probe(struct platform_device *pdev,
 			goto unmap_io;
 	}
 
-	/* Calculate how many clk_hw_onecell_data entries to allocate */
-	num_clks = mcd->num_clks + mcd->num_composite_clks;
-	num_clks += mcd->num_fixed_clks + mcd->num_factor_clks;
-	num_clks += mcd->num_mux_clks + mcd->num_divider_clks;
-
+	num_clks = mtk_clk_desc_num_clks(mcd);
 	clk_data = mtk_alloc_clk_data(num_clks);
 	if (!clk_data) {
 		r = -ENOMEM;
