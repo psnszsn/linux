@@ -25,6 +25,7 @@ properties:
     enum:
       - mediatek,mt6735-power-controller
       - mediatek,mt6795-power-controller
+      - mediatek,mt6878-power-controller
       - mediatek,mt6893-power-controller
       - mediatek,mt8167-power-controller
       - mediatek,mt8173-power-controller
@@ -56,6 +57,11 @@ properties:
       For example, this may hold phandles to INFRACFG and SMI.
     minItems: 1
     maxItems: 3
+
+  post-init-providers:
+    description:
+      Bus protection blocks from access-controllers that are plain syscons,
+      which no driver binds; they are only accessed through their regmap.
 
 patternProperties:
   "^power-domain@[0-9a-f]+$":
@@ -102,6 +108,7 @@ $defs:
         description: |
           Power domain index. Valid values are defined in:
               "include/dt-bindings/power/mt6795-power.h" - for MT8167 type power domain.
+              "include/dt-bindings/power/mediatek,mt6878-power.h" - for MT6878 type power domain.
               "include/dt-bindings/power/mediatek,mt6893-power.h" - for MT6893 type power domain.
               "include/dt-bindings/power/mt8167-power.h" - for MT8167 type power domain.
               "include/dt-bindings/power/mt8173-power.h" - for MT8173 type power domain.
@@ -144,12 +151,38 @@ $defs:
         deprecated: true
 
       mediatek,smi:
+        $ref: /schemas/types.yaml#/definitions/phandle-array
+        description:
+          phandle to the device containing the SMI register range, for bus
+          protection. On MT6878, phandles to the SMI common blocks inside the
+          domain whose configuration is saved before the domain powers off and
+          restored after it powers on.
+        minItems: 1
+        maxItems: 5
+        items:
+          maxItems: 1
+
+      mediatek,hardware-voter:
         $ref: /schemas/types.yaml#/definitions/phandle
-        description: phandle to the device containing the SMI register range.
-        deprecated: true
+        description:
+          phandle to the hardware voter (HWV) syscon, for a domain of a direct
+          control power controller that is switched through the hardware
+          voter instead.
 
     required:
       - reg
+
+  smi-deprecated:
+    description:
+      Outside of MT6878, mediatek,smi is a single phandle for bus protection,
+      deprecated in favour of access-controllers.
+    properties:
+      mediatek,smi:
+        maxItems: 1
+        deprecated: true
+    patternProperties:
+      "^power-domain@[0-9a-f]+$":
+        $ref: "#/$defs/smi-deprecated"
 
 required:
   - compatible
@@ -160,6 +193,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6878-power-controller
               - mediatek,mt8183-power-controller
               - mediatek,mt8196-power-controller
     then:
@@ -179,6 +213,17 @@ allOf:
         access-controllers:
           minItems: 3
           maxItems: 3
+
+  - if:
+      properties:
+        compatible:
+          not:
+            contains:
+              const: mediatek,mt6878-power-controller
+    then:
+      patternProperties:
+        "^power-domain@[0-9a-f]+$":
+          $ref: "#/$defs/smi-deprecated"
 
 additionalProperties: false
 
