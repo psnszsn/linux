@@ -22,6 +22,7 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
+#include <linux/sizes.h>
 #include <linux/units.h>
 
 #define GPR_LP_STATE		0x0028
@@ -131,6 +132,7 @@
 
 #define GPUEB_TIMEOUT_US		10000UL
 #define GPUEB_POLL_US			50
+#define GPUEB_IPI_TIMEOUT_MS		500
 
 #define MAX_OPP_NUM			70
 
@@ -275,6 +277,8 @@ struct mtk_mfg {
 	struct mtk_mfg_mbox *gf_mbox;
 	struct mtk_mfg_mbox *slp_mbox;
 	const struct mtk_mfg_variant *variant;
+	bool gpu_on;
+	bool suspend_unvoted;
 };
 
 struct mtk_mfg_variant {
@@ -285,6 +289,20 @@ struct mtk_mfg_variant {
 	/** @turbo_below: opp indices below this value are considered turbo */
 	unsigned int turbo_below;
 	int (*init)(struct mtk_mfg *mfg);
+	/**
+	 * @power_vote_only: the bootloader starts the EB, which then runs on
+	 * its own and does the GPU clock, regulator and frequency management
+	 * by itself. The OS only votes for GPU power, keeps that vote while
+	 * the system runs and has to drop it for system suspend.
+	 */
+	bool power_vote_only;
+	/**
+	 * @shared_mem_compatible: compatible of the reserved-memory node the
+	 * bootloader creates for the shared memory, used without memory-region
+	 */
+	const char *shared_mem_compatible;
+	/** @shared_mem_size: size of the gpufreq area at the start of the shared memory */
+	unsigned int shared_mem_size;
 };
 
 static inline struct mtk_mfg *mtk_mfg_from_genpd(struct generic_pm_domain *pd)
@@ -299,6 +317,9 @@ static inline void mtk_mfg_update_reg_bits(void __iomem *addr, u32 mask, u32 val
 
 static inline bool mtk_mfg_is_powered_on(struct mtk_mfg *mfg)
 {
+	if (mfg->variant->power_vote_only)
+		return mfg->pd.status == GENPD_STATE_ON;
+
 	return (readl(mfg->rpc + RPC_PWR_CON) & PWR_ACK_M) == PWR_ACK_M;
 }
 
@@ -342,6 +363,24 @@ static const struct clk_ops mtk_mfg_clk_gpu_ops = {
 	.determine_rate = mtk_mfg_determine_rate,
 };
 
+static int mtk_mfg_prepare_gpu_vote(struct clk_hw *hw)
+{
+	struct mtk_mfg *mfg = container_of(hw, struct mtk_mfg, clk_core_hw);
+
+	/*
+	 * Power-on failures during system resume are not reported back to the
+	 * GPU driver. Fail its clock instead so that it does not access an
+	 * unpowered GPU.
+	 */
+	return READ_ONCE(mfg->gpu_on) ? 0 : -EIO;
+}
+
+static const struct clk_ops mtk_mfg_clk_gpu_vote_ops = {
+	.prepare = mtk_mfg_prepare_gpu_vote,
+	.recalc_rate = mtk_mfg_recalc_rate_gpu,
+	.determine_rate = mtk_mfg_determine_rate,
+};
+
 static const struct clk_ops mtk_mfg_clk_stack_ops = {
 	.recalc_rate = mtk_mfg_recalc_rate_stack,
 	.determine_rate = mtk_mfg_determine_rate,
@@ -350,6 +389,12 @@ static const struct clk_ops mtk_mfg_clk_stack_ops = {
 static const struct clk_init_data mtk_mfg_clk_gpu_init = {
 	.name = "gpu-core",
 	.ops = &mtk_mfg_clk_gpu_ops,
+	.flags = CLK_GET_RATE_NOCACHE,
+};
+
+static const struct clk_init_data mtk_mfg_clk_gpu_vote_init = {
+	.name = "gpu-core",
+	.ops = &mtk_mfg_clk_gpu_vote_ops,
 	.flags = CLK_GET_RATE_NOCACHE,
 };
 
@@ -439,6 +484,34 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
 	return 0;
 }
 
+static bool mtk_mfg_mbox_poll_rx(struct mtk_mfg_mbox *mb)
+{
+	mbox_client_peek_data(mb->ch);
+
+	return try_wait_for_completion(&mb->rx_done);
+}
+
+static int mtk_mfg_wait_reply(struct mtk_mfg *mfg)
+{
+	bool done;
+
+	/*
+	 * Power votes are also dropped and restored in the noirq phases of
+	 * system suspend and resume, where the mailbox interrupt is disabled,
+	 * so pull the reply out of the mailbox.
+	 */
+	if (mfg->variant->power_vote_only)
+		return readx_poll_timeout(mtk_mfg_mbox_poll_rx, mfg->gf_mbox, done,
+					  done, GPUEB_POLL_US,
+					  GPUEB_IPI_TIMEOUT_MS * USEC_PER_MSEC);
+
+	if (!wait_for_completion_timeout(&mfg->gf_mbox->rx_done,
+					 msecs_to_jiffies(GPUEB_IPI_TIMEOUT_MS)))
+		return -ETIMEDOUT;
+
+	return 0;
+}
+
 /**
  * mtk_mfg_send_ipi - synchronously send an IPI message on the gpufreq channel
  * @mfg: pointer to this driver instance's private &struct mtk_mfg
@@ -453,7 +526,6 @@ static int mtk_mfg_eb_off(struct mtk_mfg *mfg)
 static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
 {
 	struct device *dev = &mfg->pdev->dev;
-	unsigned long wait;
 	int ret;
 
 	msg->magic = mfg->ipi_magic;
@@ -464,9 +536,9 @@ static int mtk_mfg_send_ipi(struct mtk_mfg *mfg, struct mtk_mfg_ipi_msg *msg)
 		return ret;
 	}
 
-	wait = wait_for_completion_timeout(&mfg->gf_mbox->rx_done, msecs_to_jiffies(500));
-	if (!wait)
-		return -ETIMEDOUT;
+	ret = mtk_mfg_wait_reply(mfg);
+	if (ret)
+		return ret;
 
 	msg = mfg->gf_mbox->rx_data;
 
@@ -643,6 +715,12 @@ static const struct mtk_mfg_variant mtk_mfg_mt8196_variant = {
 	.init = mtk_mfg_mt8196_init,
 };
 
+static const struct mtk_mfg_variant mtk_mfg_mt6878_variant = {
+	.power_vote_only = true,
+	.shared_mem_compatible = "mediatek,me_GPUEB_SHARED",
+	.shared_mem_size = SZ_16K,
+};
+
 static void mtk_mfg_mbox_rx_callback(struct mbox_client *cl, void *mssg)
 {
 	struct mtk_mfg_mbox *mb = container_of(cl, struct mtk_mfg_mbox, cl);
@@ -795,6 +873,37 @@ static int mtk_mfg_power_off(struct generic_pm_domain *pd)
 	return 0;
 }
 
+static int mtk_mfg_vote_power_on(struct generic_pm_domain *pd)
+{
+	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
+	int ret;
+
+	ret = mtk_mfg_power_control(mfg, true);
+	if (ret) {
+		dev_err(&mfg->pdev->dev, "GPU power on failed: %pe\n", ERR_PTR(ret));
+		return ret;
+	}
+
+	WRITE_ONCE(mfg->gpu_on, true);
+
+	return 0;
+}
+
+static int mtk_mfg_vote_power_off(struct generic_pm_domain *pd)
+{
+	struct mtk_mfg *mfg = mtk_mfg_from_genpd(pd);
+	int ret;
+
+	/* Unless the EB confirms it, the GPU power state is unknown from now on. */
+	WRITE_ONCE(mfg->gpu_on, false);
+
+	ret = mtk_mfg_power_control(mfg, false);
+	if (ret)
+		dev_err(&mfg->pdev->dev, "GPU power off failed: %pe\n", ERR_PTR(ret));
+
+	return ret;
+}
+
 static int mtk_mfg_init_mbox(struct mtk_mfg *mfg)
 {
 	struct device *dev = &mfg->pdev->dev;
@@ -819,6 +928,10 @@ static int mtk_mfg_init_mbox(struct mtk_mfg *mfg)
 		return PTR_ERR(gf->ch);
 
 	mfg->gf_mbox = gf;
+
+	/* Without EB power sequencing, there is no use for the sleep channel. */
+	if (mfg->variant->power_vote_only)
+		return 0;
 
 	slp = devm_kzalloc(dev, sizeof(*slp), GFP_KERNEL);
 	if (!slp)
@@ -850,21 +963,27 @@ static int mtk_mfg_init_clk_provider(struct mtk_mfg *mfg)
 	if (!clk_data)
 		return -ENOMEM;
 
-	clk_data->num = 2;
-
-	mfg->clk_core_hw.init = &mtk_mfg_clk_gpu_init;
-	mfg->clk_stack_hw.init = &mtk_mfg_clk_stack_init;
+	if (mfg->variant->power_vote_only) {
+		/* The EB scales the GPU by itself, all there is to see is its rate. */
+		clk_data->num = 1;
+		mfg->clk_core_hw.init = &mtk_mfg_clk_gpu_vote_init;
+	} else {
+		clk_data->num = 2;
+		mfg->clk_core_hw.init = &mtk_mfg_clk_gpu_init;
+		mfg->clk_stack_hw.init = &mtk_mfg_clk_stack_init;
+	}
 
 	ret = devm_clk_hw_register(dev, &mfg->clk_core_hw);
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't register GPU core clock\n");
-
-	ret = devm_clk_hw_register(dev, &mfg->clk_stack_hw);
-	if (ret)
-		return dev_err_probe(dev, ret, "Couldn't register GPU stack clock\n");
-
 	clk_data->hws[0] = &mfg->clk_core_hw;
-	clk_data->hws[1] = &mfg->clk_stack_hw;
+
+	if (clk_data->num > 1) {
+		ret = devm_clk_hw_register(dev, &mfg->clk_stack_hw);
+		if (ret)
+			return dev_err_probe(dev, ret, "Couldn't register GPU stack clock\n");
+		clk_data->hws[1] = &mfg->clk_stack_hw;
+	}
 
 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get, clk_data);
 	if (ret)
@@ -927,29 +1046,14 @@ static int mtk_mfg_init_nvmem_provider(struct mtk_mfg *mfg)
 	return 0;
 }
 
-static int mtk_mfg_probe(struct platform_device *pdev)
+/* Resources needed to power the EB and the GPU from the AP side. */
+static int mtk_mfg_get_eb_resources(struct mtk_mfg *mfg)
 {
-	struct mtk_mfg *mfg;
-	struct device *dev = &pdev->dev;
-	const struct mtk_mfg_variant *data = of_device_get_match_data(dev);
-	struct resource res;
+	const struct mtk_mfg_variant *data = mfg->variant;
+	struct device *dev = &mfg->pdev->dev;
 	int ret, i;
 
-	mfg = devm_kzalloc(dev, sizeof(*mfg), GFP_KERNEL);
-	if (!mfg)
-		return -ENOMEM;
-
-	mfg->pdev = pdev;
-	mfg->variant = data;
-
-	dev_set_drvdata(dev, mfg);
-
-	mfg->gpr = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(mfg->gpr))
-		return dev_err_probe(dev, PTR_ERR(mfg->gpr),
-				     "Couldn't retrieve GPR MMIO registers\n");
-
-	mfg->rpc = devm_platform_ioremap_resource(pdev, 1);
+	mfg->rpc = devm_platform_ioremap_resource(mfg->pdev, 1);
 	if (IS_ERR(mfg->rpc))
 		return dev_err_probe(dev, PTR_ERR(mfg->rpc),
 				     "Couldn't retrieve RPC MMIO registers\n");
@@ -983,9 +1087,69 @@ static int mtk_mfg_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't get GPU regulators\n");
 
-	ret = of_reserved_mem_region_to_resource(dev->of_node, 0, &res);
+	return 0;
+}
+
+static int mtk_mfg_get_shared_mem(struct mtk_mfg *mfg, struct resource *res)
+{
+	const char *compatible = mfg->variant->shared_mem_compatible;
+	struct reserved_mem *rmem;
+	int ret;
+
+	ret = of_reserved_mem_region_to_resource(mfg->pdev->dev.of_node, 0, res);
+	if (ret != -ENODEV || !compatible)
+		return ret;
+
+	struct device_node *np __free(device_node) =
+		of_find_compatible_node(NULL, NULL, compatible);
+	if (!np)
+		return -ENODEV;
+
+	rmem = of_reserved_mem_lookup(np);
+	if (!rmem)
+		return -ENODEV;
+
+	resource_set_range(res, rmem->base, rmem->size);
+	res->flags = IORESOURCE_MEM;
+
+	return 0;
+}
+
+static int mtk_mfg_probe(struct platform_device *pdev)
+{
+	struct mtk_mfg *mfg;
+	struct device *dev = &pdev->dev;
+	const struct mtk_mfg_variant *data = of_device_get_match_data(dev);
+	struct resource res;
+	int ret;
+
+	mfg = devm_kzalloc(dev, sizeof(*mfg), GFP_KERNEL);
+	if (!mfg)
+		return -ENOMEM;
+
+	mfg->pdev = pdev;
+	mfg->variant = data;
+
+	dev_set_drvdata(dev, mfg);
+
+	mfg->gpr = devm_platform_ioremap_resource(pdev, 0);
+	if (IS_ERR(mfg->gpr))
+		return dev_err_probe(dev, PTR_ERR(mfg->gpr),
+				     "Couldn't retrieve GPR MMIO registers\n");
+
+	if (!data->power_vote_only) {
+		ret = mtk_mfg_get_eb_resources(mfg);
+		if (ret)
+			return ret;
+	}
+
+	ret = mtk_mfg_get_shared_mem(mfg, &res);
 	if (ret)
 		return dev_err_probe(dev, ret, "Couldn't get GPUEB shared memory\n");
+
+	/* The rest of the shared memory belongs to the EB firmware. */
+	if (data->shared_mem_size && resource_size(&res) > data->shared_mem_size)
+		resource_set_size(&res, data->shared_mem_size);
 
 	mfg->shared_mem = devm_ioremap(dev, res.start, resource_size(&res));
 	if (!mfg->shared_mem)
@@ -1000,12 +1164,20 @@ static int mtk_mfg_probe(struct platform_device *pdev)
 	}
 
 	mfg->pd.name = dev_name(dev);
-	mfg->pd.attach_dev = mtk_mfg_attach_dev;
-	mfg->pd.detach_dev = mtk_mfg_detach_dev;
-	mfg->pd.power_off = mtk_mfg_power_off;
-	mfg->pd.power_on = mtk_mfg_power_on;
-	mfg->pd.set_performance_state = mtk_mfg_set_performance;
-	mfg->pd.flags = GENPD_FLAG_OPP_TABLE_FW;
+	if (data->power_vote_only) {
+		/* The EB runs already, and the vote is kept until system suspend. */
+		mfg->ipi_magic = readl(mfg->gpr + GPR_IPI_MAGIC);
+		mfg->pd.power_off = mtk_mfg_vote_power_off;
+		mfg->pd.power_on = mtk_mfg_vote_power_on;
+		mfg->pd.flags = GENPD_FLAG_RPM_ALWAYS_ON;
+	} else {
+		mfg->pd.attach_dev = mtk_mfg_attach_dev;
+		mfg->pd.detach_dev = mtk_mfg_detach_dev;
+		mfg->pd.power_off = mtk_mfg_power_off;
+		mfg->pd.power_on = mtk_mfg_power_on;
+		mfg->pd.set_performance_state = mtk_mfg_set_performance;
+		mfg->pd.flags = GENPD_FLAG_OPP_TABLE_FW;
+	}
 
 	ret = pm_genpd_init(&mfg->pd, NULL, false);
 	if (ret)
@@ -1017,31 +1189,48 @@ static int mtk_mfg_probe(struct platform_device *pdev)
 		goto err_remove_genpd;
 	}
 
-	ret = mtk_mfg_power_on(&mfg->pd);
-	if (ret) {
-		dev_err_probe(dev, ret, "Failed to power on MFG\n");
-		goto err_free_mbox;
-	}
+	if (data->power_vote_only) {
+		/* The EB has to know the shared memory before the first vote. */
+		ret = mtk_mfg_init_shared_mem(mfg);
+		if (ret) {
+			dev_err_probe(dev, ret, "Couldn't initialize EB shared memory\n");
+			goto err_free_mbox;
+		}
 
-	ret = mtk_mfg_init_shared_mem(mfg);
-	if (ret) {
-		dev_err_probe(dev, ret, "Couldn't initialize EB shared memory\n");
-		goto err_power_off;
-	}
+		ret = mtk_mfg_vote_power_on(&mfg->pd);
+		if (ret) {
+			dev_err_probe(dev, ret, "Failed to power on MFG\n");
+			goto err_free_mbox;
+		}
+	} else {
+		ret = mtk_mfg_power_on(&mfg->pd);
+		if (ret) {
+			dev_err_probe(dev, ret, "Failed to power on MFG\n");
+			goto err_free_mbox;
+		}
 
-	ret = mtk_mfg_read_opp_tables(mfg);
-	if (ret) {
-		dev_err_probe(dev, ret, "Error reading OPP tables from EB\n");
-		goto err_power_off;
+		ret = mtk_mfg_init_shared_mem(mfg);
+		if (ret) {
+			dev_err_probe(dev, ret, "Couldn't initialize EB shared memory\n");
+			goto err_power_off;
+		}
+
+		ret = mtk_mfg_read_opp_tables(mfg);
+		if (ret) {
+			dev_err_probe(dev, ret, "Error reading OPP tables from EB\n");
+			goto err_power_off;
+		}
 	}
 
 	ret = mtk_mfg_init_clk_provider(mfg);
 	if (ret)
 		goto err_power_off;
 
-	ret = mtk_mfg_init_nvmem_provider(mfg);
-	if (ret)
-		goto err_power_off;
+	if (!data->power_vote_only) {
+		ret = mtk_mfg_init_nvmem_provider(mfg);
+		if (ret)
+			goto err_power_off;
+	}
 
 	ret = of_genpd_add_provider_simple(dev->of_node, &mfg->pd);
 	if (ret) {
@@ -1052,10 +1241,12 @@ static int mtk_mfg_probe(struct platform_device *pdev)
 	return 0;
 
 err_power_off:
-	mtk_mfg_power_off(&mfg->pd);
+	mfg->pd.power_off(&mfg->pd);
 err_free_mbox:
-	mbox_free_channel(mfg->slp_mbox->ch);
-	mfg->slp_mbox->ch = NULL;
+	if (mfg->slp_mbox) {
+		mbox_free_channel(mfg->slp_mbox->ch);
+		mfg->slp_mbox->ch = NULL;
+	}
 	mbox_free_channel(mfg->gf_mbox->ch);
 	mfg->gf_mbox->ch = NULL;
 err_remove_genpd:
@@ -1065,6 +1256,7 @@ err_remove_genpd:
 }
 
 static const struct of_device_id mtk_mfg_of_match[] = {
+	{ .compatible = "mediatek,mt6878-gpufreq", .data = &mtk_mfg_mt6878_variant },
 	{ .compatible = "mediatek,mt8196-gpufreq", .data = &mtk_mfg_mt8196_variant },
 	{}
 };
@@ -1075,7 +1267,7 @@ static void mtk_mfg_remove(struct platform_device *pdev)
 	struct mtk_mfg *mfg = dev_get_drvdata(&pdev->dev);
 
 	if (mtk_mfg_is_powered_on(mfg))
-		mtk_mfg_power_off(&mfg->pd);
+		mfg->pd.power_off(&mfg->pd);
 
 	of_genpd_del_provider(pdev->dev.of_node);
 	pm_genpd_remove(&mfg->pd);
@@ -1083,14 +1275,65 @@ static void mtk_mfg_remove(struct platform_device *pdev)
 	mbox_free_channel(mfg->gf_mbox->ch);
 	mfg->gf_mbox->ch = NULL;
 
-	mbox_free_channel(mfg->slp_mbox->ch);
-	mfg->slp_mbox->ch = NULL;
+	if (mfg->slp_mbox) {
+		mbox_free_channel(mfg->slp_mbox->ch);
+		mfg->slp_mbox->ch = NULL;
+	}
 }
+
+static int mtk_mfg_suspend_noirq(struct device *dev)
+{
+	struct mtk_mfg *mfg = dev_get_drvdata(dev);
+	int ret;
+
+	if (!mfg->variant->power_vote_only || mfg->pd.status != GENPD_STATE_ON)
+		return 0;
+
+	/*
+	 * Sleeping with the GPU power vote held crashes the EB firmware. genpd
+	 * drops the vote once all of the domain's devices are suspended, so if
+	 * there are devices and the vote is still held, that failed: abort the
+	 * suspend. Without any device, nothing drops it: do it here and vote
+	 * again on resume.
+	 */
+	if (mfg->pd.device_count || atomic_read(&mfg->pd.sd_count)) {
+		dev_err(dev, "GPU still powered, aborting suspend\n");
+		return -EBUSY;
+	}
+
+	ret = mtk_mfg_vote_power_off(&mfg->pd);
+	if (ret) {
+		/* The suspend is aborted: try to leave the GPU usable. */
+		mtk_mfg_vote_power_on(&mfg->pd);
+		return ret;
+	}
+
+	mfg->suspend_unvoted = true;
+
+	return 0;
+}
+
+static int mtk_mfg_resume_noirq(struct device *dev)
+{
+	struct mtk_mfg *mfg = dev_get_drvdata(dev);
+
+	if (!mfg->suspend_unvoted)
+		return 0;
+
+	mfg->suspend_unvoted = false;
+
+	return mtk_mfg_vote_power_on(&mfg->pd);
+}
+
+static const struct dev_pm_ops mtk_mfg_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(mtk_mfg_suspend_noirq, mtk_mfg_resume_noirq)
+};
 
 static struct platform_driver mtk_mfg_driver = {
 	.driver = {
 		.name = "mtk-mfg-pmdomain",
 		.of_match_table = mtk_mfg_of_match,
+		.pm = pm_sleep_ptr(&mtk_mfg_pm_ops),
 		.suppress_bind_attrs = true,
 	},
 	.probe = mtk_mfg_probe,
