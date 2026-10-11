@@ -13,6 +13,7 @@
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 
+#include "clk-gate.h"
 #include "clk-mtk.h"
 #include "clk-mux.h"
 
@@ -1748,13 +1749,36 @@ static const struct mtk_composite top_aud_divs[] = {
 		8/* lsb */),
 };
 
+/* APLL12 divider outputs (I2S MCLKs): power-down bits in CLK_AUDDIV_0 */
+static const struct mtk_gate_regs top_aud_cg_regs = {
+	.set_ofs = 0x320,
+	.clr_ofs = 0x320,
+	.sta_ofs = 0x320,
+};
+
+#define GATE_TOP_AUD(_id, _name, _shift)				\
+	GATE_MTK(_id, _name, "aud_1_sel", &top_aud_cg_regs, _shift,	\
+		 &mtk_clk_gate_ops_no_setclr)
+
+static const struct mtk_gate top_aud_clks[] = {
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI1, "apll12_div_si1", 1),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI2, "apll12_div_si2", 2),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI4, "apll12_div_si4", 4),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SO1, "apll12_div_so1", 7),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SO2, "apll12_div_so2", 8),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SO4, "apll12_div_so4", 10),
+	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_FMI2S, "apll12_div_fmi2s", 12),
+};
+
 static const struct mtk_clk_desc topck_desc = {
 	.factor_clks = top_divs,
 	.num_factor_clks = ARRAY_SIZE(top_divs),
 	.mux_clks = top_muxes,
 	.num_mux_clks = ARRAY_SIZE(top_muxes),
-	//.composite_clks = top_aud_divs,
-	//.num_composite_clks = ARRAY_SIZE(top_aud_divs)
+	.composite_clks = top_aud_divs,
+	.num_composite_clks = ARRAY_SIZE(top_aud_divs),
+	.clks = top_aud_clks,
+	.num_clks = ARRAY_SIZE(top_aud_clks),
 };
 
 static const struct of_device_id of_match_clk_mt6878_ck[] = {
