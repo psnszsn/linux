@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6878-sound-card.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 sound card
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  Sound card of MT6878 boards with a speaker amplifier on the ETDM/I2S OUT4
+  interface of the AFE and, optionally, the MT6369 PMIC codec on the ADDA
+  (MTKAIF) interface for the headset, the earpiece and the microphones.
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6878-sound-card
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The MT6878 AFE.
+
+  mediatek,audio-codec:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The MT6369 PMIC audio codec on the ADDA interface.
+
+  speaker-codecs:
+    type: object
+    additionalProperties: false
+    description: The speaker amplifier on ETDM/I2S OUT4.
+
+    properties:
+      sound-dai:
+        maxItems: 1
+
+    required:
+      - sound-dai
+
+required:
+  - compatible
+  - mediatek,platform
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "mediatek,mt6878-sound-card";
+        model = "titan2elite";
+        mediatek,platform = <&afe>;
+        mediatek,audio-codec = <&mt6369_codec>;
+
+        speaker-codecs {
+            sound-dai = <&speaker_amp>;
+        };
+    };
+...
