@@ -94,6 +94,7 @@ void mtk_ovl_layer_on(struct device *dev, unsigned int idx,
 		      struct cmdq_pkt *cmdq_pkt);
 void mtk_ovl_layer_off(struct device *dev, unsigned int idx,
 		       struct cmdq_pkt *cmdq_pkt);
+void mtk_ovl_iommu_enable(struct device *dev, struct cmdq_pkt *cmdq_pkt);
 void mtk_ovl_start(struct device *dev);
 bool mtk_ovl_is_busy(struct device *dev);
 void mtk_ovl_stop(struct device *dev);

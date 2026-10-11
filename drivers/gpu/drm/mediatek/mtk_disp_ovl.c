@@ -10,11 +10,15 @@
 #include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/component.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
+
+#include <dt-bindings/memory/mtk-memory-port.h>
 
 #include "mtk_crtc.h"
 #include "mtk_ddp_comp.h"
@@ -67,6 +71,11 @@
 #define OVL_CON_CLRFMT_8_BIT				(0)
 #define OVL_CON_CLRFMT_10_BIT				(1)
 #define DISP_REG_OVL_ADDR_MT8173		0x0f40
+
+/* SMI larb registers */
+#define SMI_LARB_OSTDL_PORT(n)			(0x200 + 0x04 * (n))
+#define SMI_LARB_NONSEC_CON(n)			(0x380 + 0x04 * (n))
+#define SMI_LARB_F_MMU_EN				BIT(0)
 
 #define OVL_EN						BIT(0)
 #define OVL_BLOCK_EXT_ULTRA				BIT(18)
@@ -187,6 +196,8 @@ struct mtk_disp_ovl_data {
 	u32 datapath_con;
 	const struct mtk_ovl_reg *fetch_regs;
 	unsigned int num_fetch_regs;
+	const struct mtk_ovl_reg *larb_cfg;
+	unsigned int num_larb_cfg;
 };
 
 /*
@@ -202,6 +213,10 @@ struct mtk_disp_ovl {
 	const struct mtk_disp_ovl_data	*data;
 	void				(*vblank_cb)(void *data);
 	void				*vblank_cb_data;
+	/* SMI larb the OVL fetches through, when it has no larb driver */
+	struct clk			*larb_clk;
+	void __iomem			*larb_regs;
+	phys_addr_t			larb_pa;
 };
 
 static irqreturn_t mtk_disp_ovl_irq_handler(int irq, void *dev_id)
@@ -283,8 +298,17 @@ bool mtk_ovl_is_afbc_supported(struct device *dev)
 int mtk_ovl_clk_enable(struct device *dev)
 {
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+	int ret;
 
-	return clk_prepare_enable(ovl->clk);
+	ret = clk_prepare_enable(ovl->larb_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(ovl->clk);
+	if (ret)
+		clk_disable_unprepare(ovl->larb_clk);
+
+	return ret;
 }
 
 void mtk_ovl_clk_disable(struct device *dev)
@@ -292,6 +316,47 @@ void mtk_ovl_clk_disable(struct device *dev)
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
 
 	clk_disable_unprepare(ovl->clk);
+	clk_disable_unprepare(ovl->larb_clk);
+}
+
+/* Program the larb ports of the OVL: outstanding requests and grouping */
+static void mtk_ovl_larb_config(struct mtk_disp_ovl *ovl)
+{
+	const struct mtk_ovl_reg *cfg = ovl->data->larb_cfg;
+	unsigned int i;
+	u32 reg;
+
+	if (!ovl->larb_regs)
+		return;
+
+	for (i = 0; i < ovl->data->num_larb_cfg; i++) {
+		reg = cfg[i].value;
+		if (cfg[i].mask)
+			reg |= readl(ovl->larb_regs + cfg[i].offset) & ~cfg[i].mask;
+		writel(reg, ovl->larb_regs + cfg[i].offset);
+	}
+}
+
+/*
+ * Switch the larb ports of the OVL to translated access. On MT6878 this only
+ * takes effect once the secure world has enabled the ports as well, so the
+ * CRTC adds these writes to the packet that completes that handshake.
+ */
+void mtk_ovl_iommu_enable(struct device *dev, struct cmdq_pkt *cmdq_pkt)
+{
+	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+	unsigned int i;
+	u32 pa;
+
+	if (!cmdq_pkt || !ovl->larb_pa || !fwspec)
+		return;
+
+	for (i = 0; i < fwspec->num_ids; i++) {
+		pa = ovl->larb_pa + SMI_LARB_NONSEC_CON(MTK_M4U_TO_PORT(fwspec->ids[i]));
+		cmdq_pkt_write_mask_pa(cmdq_pkt, 0, pa, lower_16_bits(pa),
+				       SMI_LARB_F_MMU_EN, SMI_LARB_F_MMU_EN);
+	}
 }
 
 static void mtk_ovl_write_regs(struct mtk_disp_ovl *ovl, const struct mtk_ovl_reg *regs,
@@ -348,6 +413,7 @@ static void mtk_ovl_start_bypass_shadow(struct mtk_disp_ovl *ovl)
 	/* CPU writes take effect at once, there is no shadow to commit */
 	writel(OVL_BYPASS_SHADOW, ovl->regs + DISP_REG_OVL_EN);
 	mtk_ovl_fetch_off(ovl);
+	mtk_ovl_larb_config(ovl);
 
 	writel(0, ovl->regs + DISP_REG_OVL_INTSTA);
 	reg = readl(ovl->regs + DISP_REG_OVL_RDMA_BURST_CON1);
@@ -743,6 +809,8 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct mtk_disp_ovl *priv;
+	struct device_node *larb;
+	struct resource res;
 	int irq;
 	int ret;
 
@@ -771,6 +839,25 @@ static int mtk_disp_ovl_probe(struct platform_device *pdev)
 
 	priv->data = of_device_get_match_data(dev);
 	platform_set_drvdata(pdev, priv);
+
+	larb = of_parse_phandle(dev->of_node, "mediatek,larb", 0);
+	if (larb) {
+		ret = of_address_to_resource(larb, 0, &res);
+		of_node_put(larb);
+		if (ret)
+			return dev_err_probe(dev, ret, "failed to get larb address\n");
+
+		priv->larb_pa = res.start;
+		priv->larb_regs = devm_ioremap_resource(dev, &res);
+		if (IS_ERR(priv->larb_regs))
+			return dev_err_probe(dev, PTR_ERR(priv->larb_regs),
+					     "failed to ioremap larb\n");
+
+		priv->larb_clk = devm_clk_get(dev, "larb");
+		if (IS_ERR(priv->larb_clk))
+			return dev_err_probe(dev, PTR_ERR(priv->larb_clk),
+					     "failed to get larb clk\n");
+	}
 
 	ret = devm_request_irq(dev, irq, mtk_disp_ovl_irq_handler,
 			       IRQF_TRIGGER_NONE, dev_name(dev), priv);
@@ -884,6 +971,13 @@ static const struct mtk_ovl_reg mt6878_ovl_fetch_regs[] = {
 	{ DISP_REG_OVL_EN, 0, OVL_BLOCK_EXT_ULTRA | OVL_BLOCK_EXT_PREULTRA },
 };
 
+/* larb0 ports 1 and 2 of OVL0_2L: outstanding request limits and grouping */
+static const struct mtk_ovl_reg mt6878_ovl_larb_cfg[] = {
+	{ SMI_LARB_OSTDL_PORT(1), 8 },
+	{ SMI_LARB_OSTDL_PORT(2), 30 },
+	{ SMI_LARB_NONSEC_CON(2), BIT(1), BIT(1) },
+};
+
 static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -900,6 +994,8 @@ static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
 	.datapath_con = OVL_GCLAST_EN | OVL_HDR_GCLAST_EN | OVL_OUTPUT_CLAMP,
 	.fetch_regs = mt6878_ovl_fetch_regs,
 	.num_fetch_regs = ARRAY_SIZE(mt6878_ovl_fetch_regs),
+	.larb_cfg = mt6878_ovl_larb_cfg,
+	.num_larb_cfg = ARRAY_SIZE(mt6878_ovl_larb_cfg),
 };
 
 static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
