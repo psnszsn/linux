@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/focaltech,fts-spi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: FocalTech touchscreen controllers on SPI
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  FocalTech FT3xxx/FT8xxx touchscreen controllers attached over SPI, using
+  the FocalTech SPI framing with CRC-16 checked reads. The controller runs
+  the firmware stored in its own flash.
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: focaltech,fts-spi
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+
+  iovcc-gpios:
+    maxItems: 1
+    description: GPIO switching the controller I/O supply on
+
+  vdd-supply:
+    description: Power supply regulator on the VDD pin
+
+  focaltech,max-touch-number:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    minimum: 1
+    maximum: 10
+    default: 10
+    description: Maximum number of simultaneous touch points reported
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - touchscreen-size-x
+  - touchscreen-size-y
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+      #address-cells = <1>;
+      #size-cells = <0>;
+
+      touchscreen@0 {
+        compatible = "focaltech,fts-spi";
+        reg = <0>;
+        spi-max-frequency = <6000000>;
+        interrupt-parent = <&pio>;
+        interrupts = <7 IRQ_TYPE_EDGE_FALLING>;
+        reset-gpios = <&pio 6 GPIO_ACTIVE_LOW>;
+        iovcc-gpios = <&pio 119 GPIO_ACTIVE_HIGH>;
+        vdd-supply = <&vtp>;
+        focaltech,max-touch-number = <10>;
+        touchscreen-size-x = <1080>;
+        touchscreen-size-y = <1200>;
+        touchscreen-inverted-x;
+        touchscreen-inverted-y;
+      };
+    };
