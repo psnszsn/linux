@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Unihertz Titan 2 Elite: targets for the stock dtbo.
+ *
+ * The stock LK always applies the signed dtbo_a overlay to the DTB it boots
+ * (a replacement dtbo fails the certificate check) and asserts when a
+ * __fixups__ symbol is missing from the base tree ("No node __symbols__ in
+ * main dtb" / ufdt_overlay_apply() failed). The DTB is therefore built
+ * with symbols (-@), and every symbol the overlay needs exists:
+ *
+ *  - pio, mmc1, mt6369_vtp, mt6369_vio28, mt6369_vmch_eint_low, mt6375_chg
+ *    and mt6375_typec are the real nodes: the overlay's additions there are
+ *    identical to ours or harmless;
+ *  - everything else points into the node below, which is disabled and has
+ *    no compatible, so nothing the overlay adds there is ever instantiated.
+ *    This includes the I2C and SPI buses we use: the overlay adds the
+ *    Android clients to them, and even an unbound client would take the
+ *    address or chip select of ours. Their symbols are redirected with
+ *    explicit __symbols__ entries, which dtc keeps over the labels of the
+ *    real controllers.
+ *
+ * Fragments with target-path = "/" cannot be redirected: they add a few
+ * driverless root nodes and set the root compatible to "agold,hw_info".
+ */
+
+/ {
+	__symbols__ {
+		i2c0 = &lk_i2c0;
+		i2c2 = &lk_i2c2;
+		i2c4 = &lk_i2c4;
+		i2c6 = &lk_i2c6;
+		i2c7 = &lk_i2c7;
+		i2c8 = &lk_i2c8;
+		i2c11 = &lk_i2c11;
+		spi1 = &lk_spi1;
+		spi3 = &lk_spi3;
+	};
+
+	lk-dtbo-anchors {
+		status = "disabled";
+
+		audio_sram: audio-sram { };
+		audio_xhci_sram: audio-xhci-sram { };
+		bp_thl: bp-thl { };
+		charger: charger { };
+		chosen: chosen-dtbo { };
+		connfem: connfem { };
+		csi_efuse0: csi-efuse0 { };
+		csi_efuse1: csi-efuse1 { };
+		csi_efuse2: csi-efuse2 { };
+		disp_pwm0: disp-pwm0 { };
+		dispsys_config: dispsys-config { };
+		dsi0: dsi0 { };
+		dsi_te: dsi-te { };
+		frsm_amp: frsm-amp { };
+		gate_ic: gate-ic { };
+		gpio: gpio { };
+		gpio_keys: gpio-keys { };
+		gpio_usage_mapping: gpio-usage-mapping { };
+		lk_i2c0: i2c0 { };
+		lk_i2c11: i2c11 { };
+		lk_i2c2: i2c2 { };
+		lk_i2c4: i2c4 { };
+		lk_i2c6: i2c6 { };
+		lk_i2c7: i2c7 { };
+		lk_i2c8: i2c8 { };
+		irtx_pwm: irtx-pwm { };
+		keypad: keypad { };
+		md1_sim1_hot_plug_eint: md1-sim1-hot-plug-eint { };
+		md1_sim2_hot_plug_eint: md1-sim2-hot-plug-eint { };
+		mrdump_ext_rst: mrdump-ext-rst { };
+		mt6363_vbuck1: mt6363-vbuck1 { };
+		mt6363_vbuck2: mt6363-vbuck2 { };
+		mt6363_vcn15: mt6363-vcn15 { };
+		mt6363_vsram_digrf: mt6363-vsram-digrf { };
+		mt6363keys: mt6363keys { };
+		mtk_composite_v4l2_1: mtk-composite-v4l2-1 { };
+		mtk_composite_v4l2_2: mtk-composite-v4l2-2 { };
+		mtk_gauge: mtk-gauge { };
+		mtk_leds: mtk-leds { };
+		mtkfb: mtkfb { };
+		mxd7751s: mxd7751s { };
+		nofem: nofem { };
+		pdc: pdc { };
+		pe5: pe5 { };
+		pmic_adc: pmic-adc { };
+		qm42195: qm42195 { };
+		qm45197: qm45197 { };
+		regulator_vibrator: regulator-vibrator { };
+		reserved_memory: reserved-memory-dtbo { };
+		rtc7620: rtc7620 { };
+		seninf_top: seninf-top { };
+		sky85320: sky85320 { };
+		sky85720: sky85720 { };
+		sky85732: sky85732 { };
+		smart_pa: smart-pa { };
+		sound: sound { };
+		lk_spi1: spi1 { };
+		lk_spi3: spi3 { };
+		subpmic_pmu_eint: subpmic-pmu-eint { };
+		thermal_zones: thermal-zones-dtbo { };
+		topckgen_clk: topckgen-clk { };
+		wlan7207c: wlan7207c { };
+		wlan7207h: wlan7207h { };
+	};
+};
