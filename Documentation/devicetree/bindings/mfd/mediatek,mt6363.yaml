@@ -38,6 +38,11 @@ properties:
   "#size-cells":
     const: 0
 
+  adc:
+    type: object
+    $ref: /schemas/iio/adc/mediatek,mt6359-auxadc.yaml#
+    unevaluatedProperties: false
+
   keys:
     $ref: /schemas/input/mediatek,pmic-keys.yaml#
 
@@ -71,6 +76,11 @@ examples:
             #interrupt-cells = <2>;
             #address-cells = <1>;
             #size-cells = <0>;
+
+            adc {
+                compatible = "mediatek,mt6363-auxadc";
+                #io-channel-cells = <1>;
+            };
 
             keys {
                 compatible = "mediatek,mt6363-keys";
