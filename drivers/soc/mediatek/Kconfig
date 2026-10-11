@@ -79,6 +79,16 @@ config MTK_SVS
 	  chip process corner, temperatures and other factors. Then DVFS
 	  driver could apply SVS bank voltage to PMIC/Buck.
 
+config MTK_MT6878_PD_HOLDER
+	bool "MediaTek MT6878 power domain holder"
+	depends on PM
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  Keeps the MT6878 power domains of hardware without a kernel
+	  driver (the camera SMI common and the parked video coprocessor of
+	  the Unihertz Titan 2 Elite) powered while the system runs, and
+	  lets them power off in system sleep.
+
 config MTK_SOCINFO
 	tristate "MediaTek SoC Information"
 	default y
