@@ -6,6 +6,7 @@
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/iopoll.h>
+#include <linux/mailbox/mtk-cmdq-mailbox.h>
 #include <linux/mailbox_controller.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
@@ -57,6 +58,14 @@ struct mtk_crtc {
 	u32				cmdq_event;
 	u32				cmdq_vblank_cnt;
 	wait_queue_head_t		cb_blocking_queue;
+	/* the next configuration packet completes the display-VA handshake */
+	bool				disp_va_pending;
+	/* the handshake has been done once since boot */
+	bool				disp_va_done;
+	/* the secure part was done before routing, the GCE is held */
+	bool				disp_va_prepared;
+	/* no frame may be started until the next enable */
+	bool				disp_va_failed;
 #endif
 
 	struct device			*mmsys_dev;
@@ -113,6 +122,8 @@ static inline struct mtk_crtc_state *to_mtk_crtc_state(struct drm_crtc_state *s)
 #define MTK_CRTC_TE_IDLE_DIV		2
 /* command mode: a configuration packet normally completes within 100 us */
 #define MTK_CRTC_CMDQ_CMD_TIMEOUT_MS	50
+/* the TF-A display-VA packet takes about 3 ms on MT6878 */
+#define MTK_CRTC_DISP_VA_TIMEOUT_MS	500
 
 static void mtk_crtc_finish_page_flip(struct mtk_crtc *mtk_crtc)
 {
@@ -357,6 +368,137 @@ ddp_cmdq_cb_out:
 	mtk_crtc->cmdq_vblank_cnt = 0;
 	wake_up(&mtk_crtc->cb_blocking_queue);
 }
+
+/*
+ * MT6878: the display larb ports only translate once TF-A has set their
+ * secure MMU enable. TF-A does so from a packet on its own GCE thread, which
+ * waits for a start event set by a display packet and then sets an end
+ * event that display packet waits for; the normal MMU enables of the larb
+ * ports follow in the display packet.
+ *
+ * This is only done where the GCE reports the handshake (MT6878) and the
+ * display is behind an IOMMU. The first enable after boot, which takes
+ * over from the bootloader, does it in its first configuration packet.
+ * Later enables start from powered-down engines: they do the TF-A part
+ * before the pipeline is routed and its engines are started, so that the
+ * ports are switched before any engine can access memory, keep the GCE
+ * powered until the first configuration packet and only add the larb MMU
+ * enables to it.
+ */
+static void mtk_crtc_disp_va_preconnect(struct mtk_crtc *mtk_crtc)
+{
+	struct cmdq_pkt *cmdq_handle = &mtk_crtc->cmdq_handle;
+	struct mbox_chan *chan = mtk_crtc->cmdq_client.chan;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	unsigned long flags;
+	u16 start, end;
+	long done;
+	int ret;
+
+	mtk_crtc->disp_va_prepared = false;
+	if (!chan || !mtk_crtc->disp_va_done)
+		return;
+
+	/* held until the first configuration packet has completed */
+	ret = pm_runtime_resume_and_get(chan->mbox->dev);
+	if (ret < 0)
+		goto err;
+
+	ret = cmdq_mbox_disp_va_prepare(chan, &start, &end);
+	if (ret)
+		goto err_put;
+
+	mbox_flush(chan, 2000);
+	cmdq_handle->cmd_buf_size = 0;
+	cmdq_pkt_set_event(cmdq_handle, start);
+	cmdq_pkt_wfe(cmdq_handle, end, true);
+	cmdq_pkt_eoc(cmdq_handle);
+	dma_sync_single_for_device(chan->mbox->dev, cmdq_handle->pa_base,
+				   cmdq_handle->cmd_buf_size, DMA_TO_DEVICE);
+
+	/* this packet does not apply the plane state */
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+	mtk_crtc->config_updating = true;
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+	mtk_crtc->cmdq_vblank_cnt = 3;
+
+	/* the reference of the packet, released by its callback */
+	ret = pm_runtime_resume_and_get(chan->mbox->dev);
+	if (ret < 0)
+		goto err_updating;
+
+	mbox_send_message(chan, cmdq_handle);
+	mbox_client_txdone(chan, 0);
+	done = wait_event_timeout(mtk_crtc->cb_blocking_queue,
+				  mtk_crtc->cmdq_vblank_cnt == 0,
+				  msecs_to_jiffies(MTK_CRTC_DISP_VA_TIMEOUT_MS));
+	if (!done) {
+		ret = -ETIMEDOUT;
+		goto err_updating;
+	}
+
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+	mtk_crtc->config_updating = false;
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+	mtk_crtc->disp_va_prepared = true;
+	return;
+
+err_updating:
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+	mtk_crtc->config_updating = false;
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+err_put:
+	pm_runtime_put_autosuspend(chan->mbox->dev);
+err:
+	drm_err(crtc->dev, "mtk_crtc %d display-VA preparation failed: %d\n",
+		drm_crtc_index(crtc), ret);
+}
+
+/* Add the display-VA handshake to the first configuration packet. */
+static int mtk_crtc_disp_va_handshake(struct mtk_crtc *mtk_crtc, struct cmdq_pkt *pkt)
+{
+	u16 start, end;
+	unsigned int i;
+	int ret;
+
+	if (mtk_crtc->disp_va_done) {
+		if (!mtk_crtc->disp_va_prepared)
+			return -EIO;
+	} else {
+		ret = cmdq_mbox_disp_va_prepare(mtk_crtc->cmdq_client.chan, &start, &end);
+		if (ret)
+			return ret;
+
+		cmdq_pkt_set_event(pkt, start);
+		cmdq_pkt_wfe(pkt, end, true);
+	}
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+		mtk_ddp_comp_iommu_enable(mtk_crtc->ddp_comp[i], pkt);
+
+	return 0;
+}
+
+static void mtk_crtc_disp_va_finish(struct mtk_crtc *mtk_crtc, int ret)
+{
+	struct device *gce = mtk_crtc->cmdq_client.chan->mbox->dev;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+
+	mtk_crtc->disp_va_pending = false;
+	if (ret) {
+		mtk_crtc->disp_va_failed = true;
+		drm_err(crtc->dev, "mtk_crtc %d display-VA handshake failed: %d\n",
+			drm_crtc_index(crtc), ret);
+	} else {
+		mtk_crtc->disp_va_done = true;
+	}
+
+	if (mtk_crtc->disp_va_prepared) {
+		mtk_crtc->disp_va_prepared = false;
+		pm_runtime_mark_last_busy(gce);
+		pm_runtime_put_autosuspend(gce);
+	}
+}
 #endif
 
 static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
@@ -410,6 +552,11 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		drm_err(dev, "Failed to enable component clocks: %d\n", ret);
 		goto err_mutex_unprepare;
 	}
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	if (device_iommu_mapped(mtk_crtc->dma_dev))
+		mtk_crtc_disp_va_preconnect(mtk_crtc);
+#endif
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr - 1; i++) {
 		if (!mtk_ddp_comp_connect(mtk_crtc->ddp_comp[i], mtk_crtc->mmsys_dev,
@@ -679,12 +826,15 @@ static void mtk_crtc_cmdq_cmd_update(struct mtk_crtc *mtk_crtc)
 	struct cmdq_pkt *cmdq_handle = &mtk_crtc->cmdq_handle;
 	struct mbox_chan *chan = mtk_crtc->cmdq_client.chan;
 	struct drm_crtc *crtc = &mtk_crtc->base;
+	bool disp_va = mtk_crtc->disp_va_pending;
+	int disp_va_ret = 0;
 	unsigned long flags;
 	long done;
 
 	mutex_lock(&mtk_crtc->kick_lock);
 	mtk_crtc_wait_pipe_idle(mtk_crtc, 50000);
 
+	/* also keeps the GCE powered for the secure part of the handshake */
 	if (pm_runtime_resume_and_get(chan->mbox->dev) < 0) {
 		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
 		mtk_crtc->config_updating = false;
@@ -694,6 +844,8 @@ static void mtk_crtc_cmdq_cmd_update(struct mtk_crtc *mtk_crtc)
 
 	mbox_flush(chan, 2000);
 	cmdq_handle->cmd_buf_size = 0;
+	if (disp_va)
+		disp_va_ret = mtk_crtc_disp_va_handshake(mtk_crtc, cmdq_handle);
 	mtk_crtc_ddp_config(crtc, cmdq_handle);
 	cmdq_pkt_eoc(cmdq_handle);
 	dma_sync_single_for_device(chan->mbox->dev, cmdq_handle->pa_base,
@@ -709,13 +861,17 @@ static void mtk_crtc_cmdq_cmd_update(struct mtk_crtc *mtk_crtc)
 
 	done = wait_event_timeout(mtk_crtc->cb_blocking_queue,
 				  mtk_crtc->cmdq_vblank_cnt == 0,
-				  msecs_to_jiffies(MTK_CRTC_CMDQ_CMD_TIMEOUT_MS));
+				  msecs_to_jiffies(disp_va ? MTK_CRTC_DISP_VA_TIMEOUT_MS :
+							     MTK_CRTC_CMDQ_CMD_TIMEOUT_MS));
 	if (!done)
 		drm_err(crtc->dev, "mtk_crtc %d CMDQ config update timed out\n",
 			drm_crtc_index(crtc));
 
-	/* no frame before the configuration is in place */
-	if (done) {
+	if (disp_va)
+		mtk_crtc_disp_va_finish(mtk_crtc, done ? disp_va_ret : -ETIMEDOUT);
+
+	/* no frame before the configuration, and the translation, are in place */
+	if (done && !mtk_crtc->disp_va_failed) {
 		mtk_crtc->frame_ready = true;
 		if (mtk_crtc->kick_on)
 			WRITE_ONCE(mtk_crtc->dirty, true);
@@ -975,6 +1131,12 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	drm_crtc_vblank_on(crtc);
 	mtk_crtc->enabled = true;
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	mtk_crtc->disp_va_pending = mtk_crtc->cmdq_client.chan &&
+				    cmdq_mbox_has_disp_va(mtk_crtc->cmdq_client.chan) &&
+				    device_iommu_mapped(mtk_crtc->dma_dev);
+	mtk_crtc->disp_va_failed = false;
+#endif
 	mtk_crtc_start_frames(mtk_crtc);
 }
 
