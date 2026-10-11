@@ -22,6 +22,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/soc/mediatek/mt6878-lpm.h>
 #include <linux/syscore_ops.h>
 
 #include <asm/cpuidle.h>
@@ -223,6 +224,35 @@ static __cpuidle int psci_enter_idle_state(struct cpuidle_device *dev,
 	return CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
 }
 
+/*
+ * The MT6878 firmware puts the SoC into deep sleep from a suspend-only state:
+ * at runtime, enter the deepest enabled shallower state instead.
+ */
+static int psci_mt6878_enter_idle(struct cpuidle_device *dev,
+				  struct cpuidle_driver *drv, int idx)
+{
+	do {
+		idx--;
+	} while (idx && dev->states_usage[idx].disable);
+
+	return psci_enter_idle_state(dev, drv, idx);
+}
+
+static int psci_mt6878_enter_s2idle(struct cpuidle_device *dev,
+				    struct cpuidle_driver *drv, int idx)
+{
+	u32 *state = __this_cpu_read(psci_cpuidle_data.psci_states);
+	int ret;
+
+	if (mt6878_lpm_s2idle_enter())
+		return psci_mt6878_enter_idle(dev, drv, idx);
+
+	ret = CPU_PM_CPU_IDLE_ENTER_PARAM_RCU(psci_cpu_suspend_enter, idx, state[idx]);
+	mt6878_lpm_s2idle_exit(ret);
+
+	return ret;
+}
+
 static const struct of_device_id psci_idle_state_match[] = {
 	{ .compatible = "arm,idle-state",
 	  .data = psci_enter_idle_state },
@@ -277,7 +307,7 @@ static int psci_dt_cpu_init_idle(struct device *dev, struct cpuidle_driver *drv,
 				 struct device_node *cpu_node,
 				 unsigned int state_count, int cpu)
 {
-	int i, ret = 0;
+	int i, ret = 0, mt6878_state = 0;
 	u32 *psci_states;
 	struct device_node *state_node;
 	struct psci_cpuidle_data *data = per_cpu_ptr(&psci_cpuidle_data, cpu);
@@ -294,6 +324,8 @@ static int psci_dt_cpu_init_idle(struct device *dev, struct cpuidle_driver *drv,
 			break;
 
 		ret = psci_dt_parse_state_node(state_node, &psci_states[i]);
+		if (of_device_is_compatible(state_node, "mediatek,mt6878-s2idle"))
+			mt6878_state = i;
 		of_node_put(state_node);
 
 		if (ret)
@@ -309,6 +341,11 @@ static int psci_dt_cpu_init_idle(struct device *dev, struct cpuidle_driver *drv,
 	ret = psci_dt_cpu_init_topology(drv, data, state_count, cpu);
 	if (ret < 0)
 		return ret;
+
+	if (mt6878_state) {
+		drv->states[mt6878_state].enter = psci_mt6878_enter_idle;
+		drv->states[mt6878_state].enter_s2idle = psci_mt6878_enter_s2idle;
+	}
 
 	/* Idle states parsed correctly, store them in the per-cpu struct. */
 	data->psci_states = psci_states;
