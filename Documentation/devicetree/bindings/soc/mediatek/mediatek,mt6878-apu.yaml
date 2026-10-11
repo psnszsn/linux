@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-apu.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 APU microcontroller
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The APU (AI processing unit) of the MT6878 contains a microcontroller
+  that controls the APU power. The boot loader loads its firmware and the
+  secure firmware starts it on request. Until it runs, the APU never
+  acknowledges a power-down request from the system power manager (SPM),
+  so the SoC cannot enter its deepest sleep states.
+
+  The host talks to the microcontroller through a mailbox and a shared
+  configuration buffer, which the microcontroller reaches through bank 0
+  of the APU IOMMU.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-apu
+
+  reg:
+    items:
+      - description: mailbox
+      - description: remote power controller (RPC) status
+      - description: APU IOMMU bank 0
+
+  reg-names:
+    items:
+      - const: mbox
+      - const: rpc
+      - const: iommu
+
+  interrupts:
+    maxItems: 1
+    description: Mailbox interrupt, raised by the microcontroller.
+
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      SCPSYS syscon, containing the SPM to APU handshake register that
+      shows whether the APU vcore is powered.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - mediatek,spm
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    apu@190e1000 {
+        compatible = "mediatek,mt6878-apu";
+        reg = <0x190e1000 0x1000>, <0x190f0000 0x1000>, <0x19010000 0x1000>;
+        reg-names = "mbox", "rpc", "iommu";
+        interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH>;
+        mediatek,spm = <&scpsys>;
+    };
