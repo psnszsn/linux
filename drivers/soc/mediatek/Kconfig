@@ -79,6 +79,17 @@ config MTK_SVS
 	  chip process corner, temperatures and other factors. Then DVFS
 	  driver could apply SVS bank voltage to PMIC/Buck.
 
+config MTK_MT6878_LPM
+	bool "MediaTek MT6878 low-power firmware interface"
+	depends on ARM64 && ARM_PSCI_CPUIDLE && SUSPEND
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  Configures the MT6878 secure firmware for deep sleep from s2idle:
+	  the interrupts that may wake the system, and which CPUs enter
+	  the suspend-only PSCI idle state. Deep sleep is entered only once
+	  enabled through the mt6878_lpm.deep_enabled parameter, and INFRA
+	  stays powered in it until the APU microcontroller has booted.
+
 config MTK_MT6878_PD_HOLDER
 	bool "MediaTek MT6878 power domain holder"
 	depends on PM
