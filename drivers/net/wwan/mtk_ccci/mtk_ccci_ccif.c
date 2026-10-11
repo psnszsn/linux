@@ -101,7 +101,7 @@ void ccci_ccif_clocks_off(struct mtk_ccci *ccci)
 
 static void ccci_queue_rx(struct mtk_ccci *ccci)
 {
-	if (!READ_ONCE(ccci->stopping))
+	if (!READ_ONCE(ccci->stopping) && !READ_ONCE(ccci->pm_suspended))
 		queue_work(ccci->wq, &ccci->rx_work);
 }
 
@@ -260,7 +260,7 @@ static bool ccci_ring_rx(struct mtk_ccci *ccci, unsigned int q)
 
 	mutex_lock(&ccci->ring_lock);
 	exp = ccci->exp_mode;
-	if (ccci->stopping || ccci->ring_broken[exp][q])
+	if (ccci->stopping || ccci->pm_suspended || ccci->ring_broken[exp][q])
 		goto out;
 
 	rb = ccci_ring(ccci, q);
@@ -352,7 +352,12 @@ void ccci_rx_work(struct work_struct *work)
 	unsigned long ch, flags;
 	unsigned int i;
 
+	/* In system sleep, events wait for the resume */
 	spin_lock_irqsave(&ccci->irq_lock, flags);
+	if (READ_ONCE(ccci->pm_suspended)) {
+		spin_unlock_irqrestore(&ccci->irq_lock, flags);
+		return;
+	}
 	ch = ccci->pending;
 	ccci->pending = 0;
 	spin_unlock_irqrestore(&ccci->irq_lock, flags);
@@ -387,7 +392,7 @@ void ccci_rpc_retry_work(struct work_struct *work)
 	struct mtk_ccci *ccci = container_of(to_delayed_work(work),
 					     struct mtk_ccci, rpc_retry);
 
-	if (!READ_ONCE(ccci->ee))
+	if (!READ_ONCE(ccci->ee) && !READ_ONCE(ccci->pm_suspended))
 		ccci_kick_rx(ccci, BIT(CCCI_TXQ_SYSTEM) | BIT(CCCI_TXQ_RPC));
 }
 
@@ -408,4 +413,20 @@ void ccci_rings_exception(struct mtk_ccci *ccci)
 		writel(0, rb + RB_TX_WRITE);
 	}
 	memset(ccci->tx_seq, 0, sizeof(ccci->tx_seq));
+}
+
+/* All rings empty in both directions, called with ring_lock held */
+bool ccci_rings_idle(struct mtk_ccci *ccci)
+{
+	unsigned int q;
+
+	for (q = 0; q < CCCI_QUEUES; q++) {
+		void __iomem *rb = ccci_ring(ccci, q);
+
+		if (readl(rb + RB_RX_READ) != readl(rb + RB_RX_WRITE) ||
+		    readl(rb + RB_TX_READ) != readl(rb + RB_TX_WRITE))
+			return false;
+	}
+
+	return true;
 }

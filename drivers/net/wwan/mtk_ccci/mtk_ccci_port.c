@@ -60,7 +60,9 @@ static int ccci_fs_tx(struct wwan_port *port, struct sk_buff *skb)
 		return -EINVAL;
 
 	mutex_lock(&ccci->ring_lock);
-	if (!ccci->rt_sent || ccci->ee || ccci->stopping) {
+	if (ccci->pm_suspended) {
+		ret = -EAGAIN;
+	} else if (!ccci->rt_sent || ccci->ee || ccci->stopping) {
 		ret = -ENETDOWN;
 	} else if (!(ccci->fs_pending & ccci->fs_complete & BIT(slot)) ||
 		   get_unaligned_le32(skb->data + CCCI_HEADER_LEN) !=
@@ -136,7 +138,9 @@ static int ccci_at_tx(struct wwan_port *port, struct sk_buff *skb)
 		return -EMSGSIZE;
 
 	mutex_lock(&ccci->ring_lock);
-	if (ccci_ready(ccci))
+	if (ccci->pm_suspended)
+		ret = -EAGAIN;
+	else if (ccci_ready(ccci))
 		ret = ccci_ring_tx(ccci, CCCI_TXQ_AT, &h, skb->data, skb->len);
 	else
 		ret = -ENETDOWN;

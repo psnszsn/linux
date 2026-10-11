@@ -242,6 +242,7 @@ struct mtk_ccci {
 	bool stopping;
 	bool exp_mode;
 	bool multi_mpu;
+	bool pm_suspended;
 
 	/* CCIF events */
 	spinlock_t irq_lock;		/* pending and seen */
@@ -296,6 +297,7 @@ int ccci_ring_tx(struct mtk_ccci *ccci, unsigned int q, struct ccci_header *h,
 		 const void *body, u32 len);
 void ccci_kick_rx(struct mtk_ccci *ccci, unsigned long queues);
 void ccci_rings_exception(struct mtk_ccci *ccci);
+bool ccci_rings_idle(struct mtk_ccci *ccci);
 
 /* mtk_ccci_hs.c */
 void ccci_hs1_rx(struct mtk_ccci *ccci);

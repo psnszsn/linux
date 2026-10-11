@@ -20,5 +20,9 @@ void ccci_dpmaif_ready(struct mtk_dpmaif *dp, bool ready);
 int ccci_dpmaif_remap(struct mtk_dpmaif *dp, u32 net_if, u32 lhif_q);
 int ccci_dpmaif_quiesce(struct mtk_dpmaif *dp);
 void ccci_dpmaif_stop(struct mtk_dpmaif *dp);
+int ccci_dpmaif_suspend(struct mtk_dpmaif *dp);
+void ccci_dpmaif_suspend_noirq(struct mtk_dpmaif *dp);
+void ccci_dpmaif_resume_noirq(struct mtk_dpmaif *dp);
+void ccci_dpmaif_resume(struct mtk_dpmaif *dp);
 
 #endif /* __MTK_CCCI_DPMAIF_H__ */

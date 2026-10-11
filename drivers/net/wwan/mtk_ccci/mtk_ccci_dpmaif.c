@@ -153,6 +153,8 @@
 #define DP_UL_DONE		GENMASK(3, 0)
 #define DP_DL_IRQ		(BIT(6) | BIT(0))
 #define DP_DL_ERROR		BIT(6)
+/* Interrupts the vendor driver unmasks, restored if the engine lost them */
+#define DP_UL_RESTORE_IRQ	(GENMASK(24, 15) | GENMASK(3, 0))
 
 /* Uplink descriptor (DRB): a message one with the session, then the payload */
 struct dp_desc {
@@ -246,8 +248,11 @@ struct mtk_dpmaif {
 	bool hw_owned;
 	bool quiesced;
 	bool running;
+	bool napi_on;
 	bool ready;
 	bool fault;
+	bool pm_suspended;
+	bool pm_irq_pending;
 	bool infra_saved;
 	u32 infra_bus_saved;
 	u32 infra_wake_saved;
@@ -328,7 +333,7 @@ static void dp_wake_links(struct mtk_dpmaif *dp)
 	struct net_device *dev;
 	int i;
 
-	if (!dp_usable(dp))
+	if (!dp_usable(dp) || READ_ONCE(dp->pm_suspended))
 		return;
 
 	rcu_read_lock();
@@ -414,7 +419,7 @@ static netdev_tx_t dp_xmit(struct sk_buff *skb, struct net_device *dev)
 	dma_addr_t dma;
 	int ret;
 
-	if (unlikely(!dp_usable(dp)))
+	if (unlikely(!dp_usable(dp) || READ_ONCE(dp->pm_suspended)))
 		return NETDEV_TX_BUSY;
 	if (!len || len > dev->mtu)
 		goto drop;
@@ -439,7 +444,7 @@ retry:
 		spin_unlock_bh(&tx->lock);
 		return NETDEV_TX_BUSY;
 	}
-	if (!dp_usable(dp)) {
+	if (!dp_usable(dp) || READ_ONCE(dp->pm_suspended)) {
 		spin_unlock_bh(&tx->lock);
 		return NETDEV_TX_BUSY;
 	}
@@ -724,7 +729,8 @@ static int dp_poll(struct napi_struct *napi, int budget)
 
 	if (!budget)
 		return 0;
-	if (!READ_ONCE(dp->running) || READ_ONCE(dp->fault))
+	if (!READ_ONCE(dp->running) || READ_ONCE(dp->fault) ||
+	    READ_ONCE(dp->pm_suspended))
 		goto complete;
 
 	dp_tx_complete(dp);
@@ -762,7 +768,7 @@ static int dp_poll(struct napi_struct *napi, int budget)
 complete:
 	if (napi_complete_done(napi, work)) {
 		spin_lock_irqsave(&dp->irq_lock, flags);
-		if (dp->running && !dp->fault) {
+		if (dp->running && !dp->fault && !dp->pm_suspended) {
 			/* Acknowledge activity latched while masked */
 			dp_clear_busy(dp);
 			dp_unmask(dp);
@@ -794,7 +800,12 @@ static irqreturn_t dp_irq(int irq, void *data)
 	dl = readl(dp->pd + DP_DL_STATUS) & ~readl(dp->ao + DP_AO_DL_MASK);
 	busy = dp_clear_busy(dp);
 	if (!ul && !dl) {
+		/* Activity can wake the AP without a queue interrupt. */
+		if (busy && dp->pm_suspended)
+			dp->pm_irq_pending = true;
 		spin_unlock_irqrestore(&dp->irq_lock, flags);
+		if (busy)
+			pm_wakeup_event(dp->dev, CCCI_WAKEUP_MS);
 		return busy ? IRQ_HANDLED : IRQ_NONE;
 	}
 
@@ -809,7 +820,9 @@ static irqreturn_t dp_irq(int irq, void *data)
 	else
 		dp->ul_blocked |= ul & DP_UL_MD_NOT_READY;
 
-	if (!error)
+	if (dp->pm_suspended)
+		dp->pm_irq_pending = true;
+	else if (!error)
 		napi_schedule_irqoff(&dp->napi);
 	spin_unlock_irqrestore(&dp->irq_lock, flags);
 
@@ -1192,7 +1205,7 @@ int ccci_dpmaif_remap(struct mtk_dpmaif *dp, u32 net_if, u32 lhif_q)
 		return -EINVAL;
 
 	mutex_lock(&dp->lock);
-	if (!dp->running || dp->fault) {
+	if (!dp->running || dp->fault || dp->pm_suspended) {
 		ret = -ENETDOWN;
 		goto out;
 	}
@@ -1237,6 +1250,7 @@ int ccci_dpmaif_start(struct mtk_dpmaif *dp)
 	}
 
 	napi_enable(&dp->napi);
+	dp->napi_on = true;
 	spin_lock_irqsave(&dp->irq_lock, flags);
 	WRITE_ONCE(dp->running, true);
 	dp_unmask(dp);
@@ -1265,7 +1279,10 @@ int ccci_dpmaif_quiesce(struct mtk_dpmaif *dp)
 		spin_unlock_irqrestore(&dp->irq_lock, flags);
 		disable_irq_wake(dp->irq);
 		disable_irq(dp->irq);
+	}
+	if (dp->napi_on) {
 		napi_disable(&dp->napi);
+		dp->napi_on = false;
 	}
 
 	if (dp->clocks_on && dp->hw_owned) {
@@ -1300,6 +1317,132 @@ void ccci_dpmaif_stop(struct mtk_dpmaif *dp)
 			dev_err(dp->dev, "leaking the data path buffers\n");
 		dp->allocated = false;
 	}
+	mutex_unlock(&dp->lock);
+}
+
+/*
+ * System sleep keeps the engine, its rings and buffers and the modem
+ * running: only transfers stop. The engine keeps signalling received data,
+ * which wakes the system.
+ */
+int ccci_dpmaif_suspend(struct mtk_dpmaif *dp)
+{
+	struct net_device *dev;
+	unsigned long flags;
+	int i, ret = 0;
+
+	mutex_lock(&dp->lock);
+	if (!dp->running || !dp->ready || dp->fault) {
+		ret = -EBUSY;
+		goto out;
+	}
+
+	spin_lock_irqsave(&dp->irq_lock, flags);
+	WRITE_ONCE(dp->pm_suspended, true);
+	dp->pm_irq_pending = false;
+	spin_unlock_irqrestore(&dp->irq_lock, flags);
+
+	rcu_read_lock();
+	for (i = 0; i < DP_LINKS; i++) {
+		dev = rcu_dereference(dp->links[i]);
+		if (dev)
+			netif_tx_disable(dev);
+	}
+	rcu_read_unlock();
+
+	/* Wait for transmitters that passed their check */
+	for (i = 0; i < DP_TX_QUEUES; i++) {
+		spin_lock_bh(&dp->tx[i].lock);
+		spin_unlock_bh(&dp->tx[i].lock);
+	}
+	synchronize_irq(dp->irq);
+	if (dp->napi_on) {
+		napi_disable(&dp->napi);
+		dp->napi_on = false;
+	}
+
+	/*
+	 * No transmitter or poll can change the software rings now. Reclaim
+	 * completions which raced the suspend flag, then refuse sleep while
+	 * the engine still owns a TX descriptor or RX needs processing.
+	 */
+	dp_tx_complete(dp);
+	for (i = 0; i < DP_TX_QUEUES; i++)
+		if (dp->tx[i].read != dp->tx[i].write)
+			ret = -EBUSY;
+	if (FIELD_GET(DP_PIT_INDEX, readl(dp->pd + DP_RX_WRITE)) != dp->pit_read)
+		ret = -EBUSY;
+
+	spin_lock_irqsave(&dp->irq_lock, flags);
+	/* Preserve activity even when it has not raised a queue interrupt. */
+	if (dp_clear_busy(dp))
+		dp->pm_irq_pending = true;
+	if (readl(dp->pd + DP_BUSY) ||
+	    (readl(dp->pd + DP_UL_STATUS) & DP_UL_IRQ & ~dp->ul_blocked) ||
+	    (readl(dp->pd + DP_DL_STATUS) & DP_DL_IRQ))
+		dp->pm_irq_pending = true;
+	if (dp->fault || dp->pm_irq_pending)
+		ret = -EBUSY;
+	if (!ret)
+		dp_unmask(dp);
+	spin_unlock_irqrestore(&dp->irq_lock, flags);
+out:
+	mutex_unlock(&dp->lock);
+
+	return ret;
+}
+
+/* Mark the downlink reserve, which tells whether the engine lost power */
+void ccci_dpmaif_suspend_noirq(struct mtk_dpmaif *dp)
+{
+	if (!dp->pm_suspended || readl(dp->pd + DP_DL_RESERVE))
+		return;
+
+	writel(DP_DL_RESERVE_MARK, dp->pd + DP_DL_RESERVE);
+	mb();	/* marked before the system sleeps */
+}
+
+/* If the engine lost its state, restore its interrupt masks */
+void ccci_dpmaif_resume_noirq(struct mtk_dpmaif *dp)
+{
+	if (!dp->pm_suspended || readl(dp->pd + DP_DL_RESERVE))
+		return;
+
+	writel(DP_DL_RESERVE_MARK, dp->pd + DP_DL_RESERVE);
+	writel((u32)~DP_UL_RESTORE_IRQ, dp->ao + DP_AO_UL_MASK_SET);
+	writel((u32)~DP_UL_RESTORE_IRQ, dp->pd + DP_UL_STATUS);
+	writel((u32)~DP_DL_IRQ, dp->ao + DP_AO_DL_MASK_SET);
+	writel((u32)~DP_DL_IRQ, dp->pd + DP_DL_STATUS);
+	mb();	/* restored before the transfers resume */
+}
+
+void ccci_dpmaif_resume(struct mtk_dpmaif *dp)
+{
+	unsigned long flags;
+
+	mutex_lock(&dp->lock);
+	if (!dp->pm_suspended)
+		goto out;
+
+	if (!dp->napi_on) {
+		napi_enable(&dp->napi);
+		dp->napi_on = true;
+	}
+
+	/* The poll runs when the bottom halves are enabled again */
+	local_bh_disable();
+	spin_lock_irqsave(&dp->irq_lock, flags);
+	WRITE_ONCE(dp->pm_suspended, false);
+	if (!dp->fault) {
+		/* Poll the rings, whatever arrived while masked */
+		dp_mask(dp);
+		napi_schedule(&dp->napi);
+	}
+	spin_unlock_irqrestore(&dp->irq_lock, flags);
+	local_bh_enable();
+
+	dp_wake_links(dp);
+out:
 	mutex_unlock(&dp->lock);
 }
 

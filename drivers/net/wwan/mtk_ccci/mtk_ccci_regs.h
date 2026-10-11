@@ -53,6 +53,10 @@
 #define  MD_CHECK_FLAG		2
 #define  MD_CHECK_DONE		3
 #define  MD_BOOT_STATUS		4
+#define MD_CLOCK_REQUEST	5
+#define  MD_WAKEUP_AP_SRC	3
+#define   MD_WAKEUP_CCIF	1
+#define   MD_WAKEUP_DPMAIF	4
 #define MD_FLIGHT_MODE_SET	7
 #define CCIF_CLK_REQUEST	14
 #define CCIF_CLK_RELEASE	15

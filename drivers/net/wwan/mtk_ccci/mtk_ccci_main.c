@@ -239,6 +239,7 @@ int ccci_session_start(struct mtk_ccci *ccci)
 	ccci->ex_pass = false;
 	ccci->stopping = false;
 	ccci->exp_mode = false;
+	ccci->pm_suspended = false;
 	ccci->pending = 0;
 	ccci->seen = 0;
 	atomic_set(&ccci->wdt_fired, 0);
@@ -347,14 +348,117 @@ out:
 	mutex_unlock(&ccci->port_lock);
 }
 
-static int ccci_suspend(struct device *dev)
+static int ccci_resume_early(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	if (!ccci->pm_suspended)
+		return 0;
+
+	ccci_dpmaif_resume(ccci->dpmaif);
+
+	mutex_lock(&ccci->ring_lock);
+	WRITE_ONCE(ccci->pm_suspended, false);
+	mutex_unlock(&ccci->ring_lock);
+
+	/* Drain the rings, whatever the modem wrote while the AP slept */
+	ccci_kick_rx(ccci, GENMASK(D2H_SRAM - 1, 0));
+
+	return 0;
+}
+
+/*
+ * The modem keeps running in system sleep, with its power domain on and
+ * all its state retained: only transfers stop, once the rings are empty
+ * and no file system request is outstanding. Its interrupts wake the
+ * system.
+ */
+static int ccci_suspend_late(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+	unsigned long flags;
+	int ret = 0;
+
+	if (!ccci->session)
+		return 0;
+	if (!ccci->hs2 || READ_ONCE(ccci->ee) || ccci->stopping)
+		return -EBUSY;
+
+	mutex_lock(&ccci->ring_lock);
+	WRITE_ONCE(ccci->pm_suspended, true);
+	mutex_unlock(&ccci->ring_lock);
+
+	cancel_delayed_work_sync(&ccci->rpc_retry);
+	flush_workqueue(ccci->wq);
+
+	mutex_lock(&ccci->ring_lock);
+	spin_lock_irqsave(&ccci->irq_lock, flags);
+	if (ccci->pending)
+		ret = -EBUSY;
+	spin_unlock_irqrestore(&ccci->irq_lock, flags);
+	if (!ret && (ccci->fs_pending || ccci->ee || !ccci_rings_idle(ccci)))
+		ret = -EBUSY;
+	mutex_unlock(&ccci->ring_lock);
+
+	if (!ret)
+		ret = ccci_dpmaif_suspend(ccci->dpmaif);
+	if (ret) {
+		ccci_resume_early(dev);
+		return ret;
+	}
+
+	/* Keep the modem power domain on */
+	device_set_awake_path(dev);
+
+	return 0;
+}
+
+static int ccci_suspend_noirq(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	if (!ccci->pm_suspended)
+		return 0;
+	if (READ_ONCE(ccci->ee) || READ_ONCE(ccci->pending) ||
+	    atomic_read(&ccci->wdt_fired))
+		return -EBUSY;
+
+	ccci_dpmaif_suspend_noirq(ccci->dpmaif);
+
+	return 0;
+}
+
+static int ccci_resume_noirq(struct device *dev)
+{
+	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+
+	if (!ccci->pm_suspended)
+		return 0;
+
+	ccci_dpmaif_resume_noirq(ccci->dpmaif);
+
+	/* Let the modem wake the AP again through the CCIF and the DPMAIF */
+	ccci_sip(MD_CLOCK_REQUEST, MD_WAKEUP_AP_SRC, MD_WAKEUP_CCIF);
+	ccci_sip(MD_CLOCK_REQUEST, MD_WAKEUP_AP_SRC, MD_WAKEUP_DPMAIF);
+
+	return 0;
+}
+
+/* The modem state cannot survive hibernation */
+static int ccci_freeze(struct device *dev)
 {
 	struct mtk_ccci *ccci = dev_get_drvdata(dev);
 
 	return READ_ONCE(ccci->session) ? -EBUSY : 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(ccci_pm_ops, ccci_suspend, NULL);
+static const struct dev_pm_ops ccci_pm_ops = {
+	.suspend_late = ccci_suspend_late,
+	.resume_early = ccci_resume_early,
+	.suspend_noirq = ccci_suspend_noirq,
+	.resume_noirq = ccci_resume_noirq,
+	.freeze = ccci_freeze,
+};
 
 static void ccci_destroy_workqueue(void *wq)
 {

@@ -57,3 +57,14 @@ the modem is ready, others are added with::
 and all of them are removed when the modem stops.
 
 The modem boots with its radio off (``AT+CFUN=4``).
+
+System sleep
+============
+
+The modem keeps running while the system sleeps, with its connections:
+its power domain stays on and the driver retains all its state. The
+system enters sleep only once the modem has been ready, the rings to and
+from the modem are empty and no file system request waits for its
+response; otherwise suspend fails with ``-EBUSY`` and is retried. Data
+from the modem wakes the system. Hibernation is refused while the modem
+runs.
