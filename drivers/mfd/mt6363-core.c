@@ -97,6 +97,9 @@ static const struct resource mt6363_keys_resources[] = {
 
 static const struct mfd_cell mt6363_cells[] = {
 	{
+		.name = "mt6359-auxadc",
+		.of_compatible = "mediatek,mt6363-auxadc",
+	}, {
 		.name = "mtk-pmic-keys",
 		.of_compatible = "mediatek,mt6363-keys",
 		.resources = mt6363_keys_resources,

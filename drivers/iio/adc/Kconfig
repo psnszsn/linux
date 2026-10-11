@@ -1167,10 +1167,10 @@ config MCP3911
 
 config MEDIATEK_MT6359_AUXADC
 	tristate "MediaTek MT6359 PMIC AUXADC driver"
-	depends on MFD_MT6397
+	depends on MFD_MT6397 || MFD_MT6363
 	help
-	  Say yes here to enable support for MediaTek MT6357, MT6358 and
-	  MT6359 PMICs Auxiliary ADC.
+	  Say yes here to enable support for MediaTek MT6357, MT6358, MT6359,
+	  MT6363 and MT6373 PMICs Auxiliary ADC.
 	  This driver provides multiple channels for system monitoring,
 	  such as battery voltage, PMIC temperature, and others.
 
