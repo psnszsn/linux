@@ -413,6 +413,42 @@
 			mediatek,hardware-voter = <&hwv>;
 		};
 
+		modem: modem@10209000 {
+			compatible = "mediatek,mt6878-ccci";
+			reg = <0x10209000 0x1000>, <0x1020a000 0x1000>,
+			      <0x1024c000 0x1000>, <0x1024d000 0x1000>,
+			      <0x1025c000 0x1000>, <0x1025d000 0x1000>,
+			      <0x10014000 0x1000>, <0x1022d000 0x1000>;
+			reg-names = "ccif-ap", "ccif-md", "ccif4-ap", "ccif4-md",
+				    "ccif5-ap", "ccif5-md", "dpmaif-ao", "dpmaif-pd";
+			interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 491 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "ccif0", "ccif1", "wdt", "dpmaif";
+			clocks = <&infracfg_ao CLK_IFRAO_CCIF_AP>,
+				 <&infracfg_ao CLK_IFRAO_CCIF_MD>,
+				 <&infracfg_ao CLK_IFRAO_CCIF1_AP>,
+				 <&infracfg_ao CLK_IFRAO_CCIF1_MD>,
+				 <&infracfg_ao CLK_IFRAO_CCIF4_MD>,
+				 <&infracfg_ao CLK_IFRAO_CCIF5_MD>,
+				 <&infracfg_ao CLK_IFRAO_DPMAIF_MAIN>,
+				 <&infracfg_ao CLK_IFRAO_CLDMA_BCLK>,
+				 <&infracfg_ao CLK_IFRAO_RG_MMW_DPMAIF26M>;
+			clock-names = "ccif-ap", "ccif-md", "ccif1-ap", "ccif1-md",
+				      "ccif4-md", "ccif5-md", "dpmaif", "dpmaif-bus",
+				      "dpmaif-26m";
+			power-domains = <&spm MT6878_POWER_DOMAIN_MD>;
+			mediatek,infracfg-ao = <&infracfg_ao>;
+			mediatek,infracfg = <&infracfg>;
+			status = "disabled";
+		};
+
+		infracfg: syscon@1020e000 {
+			compatible = "mediatek,mt6878-infracfg", "syscon";
+			reg = <0x1020e000 0x1000>;
+		};
+
 		nemicfg: syscon@10270000 {
 			compatible = "mediatek,mt6878-nemicfg-ao-mem", "syscon";
 			reg = <0x10270000 0x1000>;
@@ -1251,6 +1287,9 @@
 
 				power-domain@MT6878_POWER_DOMAIN_MD {
 					reg = <MT6878_POWER_DOMAIN_MD>;
+					clocks = <&topckgen CLK_TOP_MD_32K>,
+						 <&topckgen CLK_TOP_MD_26M>;
+					clock-names = "md32k", "md26m";
 					#power-domain-cells = <0>;
 				};
 
