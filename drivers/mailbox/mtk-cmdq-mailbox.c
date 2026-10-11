@@ -100,6 +100,8 @@ struct gce_plat {
 	bool sw_ddr_en;
 	bool gce_vm;
 	u32 gce_num;
+	/* threads driven by the secure world: never handed out, IRQs ignored */
+	u32 secure_threads;
 };
 
 static inline u32 cmdq_convert_gce_addr(dma_addr_t addr, const struct gce_plat *pdata)
@@ -365,9 +367,15 @@ static irqreturn_t cmdq_irq_handler(int irq, void *dev)
 	irq_status = readl(cmdq->base + CMDQ_CURR_IRQ_STATUS) & cmdq->irq_mask;
 	if (!(irq_status ^ cmdq->irq_mask))
 		return IRQ_NONE;
+	/* The status is active low: treat the masked-out threads as idle. */
+	irq_status |= ~(unsigned long)cmdq->irq_mask;
 
 	for_each_clear_bit(bit, &irq_status, cmdq->pdata->thread_nr) {
 		struct cmdq_thread *thread = &cmdq->thread[bit];
+
+		/* No client ever requested this thread: nothing to complete. */
+		if (!thread->chan)
+			continue;
 
 		spin_lock_irqsave(&thread->chan->lock, flags);
 		cmdq_thread_irq_handler(cmdq, thread);
@@ -637,8 +645,11 @@ static struct mbox_chan *cmdq_xlate(struct mbox_controller *mbox,
 	int ind = sp->args[0];
 	struct cmdq_thread *thread;
 
-	if (ind >= mbox->num_chans)
+	if (ind < 0 || ind >= mbox->num_chans)
 		return ERR_PTR(-EINVAL);
+
+	if (container_of(mbox, struct cmdq, mbox)->pdata->secure_threads & BIT(ind))
+		return ERR_PTR(-EBUSY);
 
 	thread = (struct cmdq_thread *)mbox->chans[ind].con_priv;
 	thread->priority = sp->args[1];
@@ -720,7 +731,8 @@ static int cmdq_probe(struct platform_device *pdev)
 		return -EINVAL;
 	}
 
-	cmdq->irq_mask = GENMASK(cmdq->pdata->thread_nr - 1, 0);
+	cmdq->irq_mask = GENMASK(cmdq->pdata->thread_nr - 1, 0) &
+			 ~cmdq->pdata->secure_threads;
 
 	dev_dbg(dev, "cmdq device: addr:0x%p, va:0x%p, irq:%d\n",
 		dev, cmdq->base, cmdq->irq);
