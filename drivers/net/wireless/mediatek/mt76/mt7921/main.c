@@ -229,9 +229,12 @@ int __mt7921_start(struct mt792x_phy *phy)
 	struct mt76_phy *mphy = phy->mt76;
 	int err;
 
-	err = mt76_connac_mcu_set_mac_enable(mphy->dev, 0, true, false);
-	if (err)
-		return err;
+	/* the legacy firmware enables the MAC itself */
+	if (!mt7921_legacy_mcu(phy->dev)) {
+		err = mt76_connac_mcu_set_mac_enable(mphy->dev, 0, true, false);
+		if (err)
+			return err;
+	}
 
 	err = mt76_connac_mcu_set_channel_domain(mphy);
 	if (err)
@@ -250,7 +253,7 @@ int __mt7921_start(struct mt792x_phy *phy)
 
 	ieee80211_queue_delayed_work(mphy->hw, &mphy->mac_work,
 				     MT792x_WATCHDOG_TIME);
-	if (mt76_is_mmio(mphy->dev)) {
+	if (mt76_is_mmio(mphy->dev) && !mt7921_legacy_mcu(phy->dev)) {
 		err = mt7921_mcu_radio_led_ctrl(phy->dev, EXT_CMD_RADIO_LED_CTRL_ENABLE);
 		if (err)
 			return err;
@@ -286,7 +289,7 @@ static void mt7921_stop(struct ieee80211_hw *hw, bool suspend)
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 	int err = 0;
 
-	if (mt76_is_mmio(&dev->mt76)) {
+	if (mt76_is_mmio(&dev->mt76) && !mt7921_legacy_mcu(dev)) {
 		mt792x_mutex_acquire(dev);
 		err = mt7921_mcu_radio_led_ctrl(dev, EXT_CMD_RADIO_OFF_LED);
 		mt792x_mutex_release(dev);
@@ -320,16 +323,21 @@ mt7921_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 	mvif->bss_conf.mt76.band_idx = 0;
 	mvif->bss_conf.mt76.wmm_idx = mvif->bss_conf.mt76.idx % MT76_CONNAC_MAX_WMM_SETS;
 
-	ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, &vif->bss_conf,
-					  &mvif->bss_conf.mt76,
-					  &mvif->sta.deflink.wcid, true);
+	idx = MT792x_WTBL_RESERVED - mvif->bss_conf.mt76.idx;
+
+	if (mt7921_legacy_mcu(dev)) {
+		mvif->sta.deflink.wcid.idx = idx;
+		ret = mt7921_mcu_legacy_set_bss(dev, vif, true);
+	} else {
+		ret = mt76_connac_mcu_uni_add_dev(&dev->mphy, &vif->bss_conf,
+						  &mvif->bss_conf.mt76,
+						  &mvif->sta.deflink.wcid, true);
+	}
 	if (ret)
 		goto out;
 
 	dev->mt76.vif_mask |= BIT_ULL(mvif->bss_conf.mt76.idx);
 	phy->omac_mask |= BIT_ULL(mvif->bss_conf.mt76.omac_idx);
-
-	idx = MT792x_WTBL_RESERVED - mvif->bss_conf.mt76.idx;
 
 	INIT_LIST_HEAD(&mvif->sta.deflink.wcid.poll_list);
 	mvif->sta.deflink.wcid.idx = idx;
@@ -357,6 +365,20 @@ out:
 	mt792x_mutex_release(dev);
 
 	return ret;
+}
+
+static void mt7921_remove_interface(struct ieee80211_hw *hw,
+				    struct ieee80211_vif *vif)
+{
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+
+	if (mt7921_legacy_mcu(dev)) {
+		mt792x_mutex_acquire(dev);
+		mt7921_mcu_legacy_set_bss(dev, vif, false);
+		mt792x_mutex_release(dev);
+	}
+
+	mt792x_remove_interface(hw, vif);
 }
 
 static void mt7921_roc_iter(void *priv, u8 *mac,
@@ -628,7 +650,8 @@ void mt7921_set_runtime_pm(struct mt792x_dev *dev)
 					    IEEE80211_IFACE_ITER_RESUME_ALL,
 					    mt7921_pm_interface_iter, dev);
 	pm->ds_enable = pm->ds_enable_user && !monitor;
-	mt76_connac_mcu_set_deep_sleep(&dev->mt76, pm->ds_enable);
+	if (!mt7921_legacy_mcu(dev))
+		mt76_connac_mcu_set_deep_sleep(&dev->mt76, pm->ds_enable);
 }
 
 static int mt7921_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
@@ -720,7 +743,7 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 	if (changed & (BSS_CHANGED_QOS | BSS_CHANGED_BEACON_ENABLED))
 		mt7921_mcu_set_tx(dev, vif);
 
-	if (changed & BSS_CHANGED_PS)
+	if (changed & BSS_CHANGED_PS && !mt7921_legacy_mcu(dev))
 		mt7921_mcu_uni_bss_ps(dev, vif);
 
 	if (changed & BSS_CHANGED_CQM)
@@ -732,7 +755,7 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 		mt7921_mcu_set_beacon_filter(dev, vif, vif->cfg.assoc);
 	}
 
-	if (changed & BSS_CHANGED_ARP_FILTER) {
+	if (changed & BSS_CHANGED_ARP_FILTER && !mt7921_legacy_mcu(dev)) {
 		struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 
 		mt76_connac_mcu_update_arp_filter(&dev->mt76, &mvif->bss_conf.mt76,
@@ -929,6 +952,9 @@ static int mt7921_set_rts_threshold(struct ieee80211_hw *hw, int radio_idx,
 {
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 
+	if (mt7921_legacy_mcu(dev))
+		return -EOPNOTSUPP;
+
 	mt792x_mutex_acquire(dev);
 	mt76_connac_mcu_set_rts_thresh(&dev->mt76, val, 0);
 	mt792x_mutex_release(dev);
@@ -1060,7 +1086,10 @@ mt7921_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	int err;
 
 	mt792x_mutex_acquire(dev);
-	err = mt76_connac_mcu_hw_scan(mphy, vif, req);
+	if (mt7921_legacy_mcu(dev))
+		err = mt7921_mcu_legacy_hw_scan(&dev->phy, vif, req);
+	else
+		err = mt76_connac_mcu_hw_scan(mphy, vif, req);
 	mt792x_mutex_release(dev);
 
 	return err;
@@ -1217,8 +1246,10 @@ static void mt7921_sta_set_decap_offload(struct ieee80211_hw *hw,
 	else
 		clear_bit(MT_WCID_FLAG_HDR_TRANS, &msta->deflink.wcid.flags);
 
-	mt76_connac_mcu_sta_update_hdr_trans(&dev->mt76, vif, &msta->deflink.wcid,
-					     MCU_UNI_CMD(STA_REC_UPDATE));
+	if (!mt7921_legacy_mcu(dev))
+		mt76_connac_mcu_sta_update_hdr_trans(&dev->mt76, vif,
+						     &msta->deflink.wcid,
+						     MCU_UNI_CMD(STA_REC_UPDATE));
 
 	mt792x_mutex_release(dev);
 }
@@ -1251,6 +1282,10 @@ static void mt7921_ipv6_addr_change(struct ieee80211_hw *hw,
 			.option = 1, /* update only */
 		},
 	};
+
+	/* the legacy firmware has no neighbour discovery offload */
+	if (mt7921_legacy_mcu(dev))
+		return;
 
 	read_lock_bh(&idev->lock);
 	list_for_each_entry(ifa, &idev->addr_list, if_list) {
@@ -1550,7 +1585,7 @@ const struct ieee80211_ops mt7921_ops = {
 	.start = mt7921_start,
 	.stop = mt7921_stop,
 	.add_interface = mt7921_add_interface,
-	.remove_interface = mt792x_remove_interface,
+	.remove_interface = mt7921_remove_interface,
 	.config = mt7921_config,
 	.conf_tx = mt792x_conf_tx,
 	.configure_filter = mt7921_configure_filter,

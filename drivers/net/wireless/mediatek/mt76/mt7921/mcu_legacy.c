@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: BSD-3-Clause-Clear
+/*
+ * Commands of the MT7921 family firmware without unified (UNI) commands
+ *
+ * The Wi-Fi firmware of the MT6878 connectivity subsystem only takes the
+ * older command set: the BSS, station record, key and channel request
+ * commands that the unified commands replaced, and older formats of a few
+ * commands mt7921 shares with its unified firmware.
+ */
+
+#include <linux/etherdevice.h>
+#include "mt7921.h"
+#include "mcu.h"
+
+#define MT7921_LEGACY_BAND_2G		1
+#define MT7921_LEGACY_BAND_5G		2
+#define MT7921_LEGACY_BAND_6G		3
+
+static u8 mt7921_legacy_band(enum nl80211_band band)
+{
+	switch (band) {
+	case NL80211_BAND_2GHZ:
+		return MT7921_LEGACY_BAND_2G;
+	case NL80211_BAND_6GHZ:
+		return MT7921_LEGACY_BAND_6G;
+	default:
+		return MT7921_LEGACY_BAND_5G;
+	}
+}
+
+/* activate or deactivate the BSS of an interface */
+int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+			      bool enable)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 active;
+		u8 network_type;
+		u8 omac_idx;
+		u8 addr[ETH_ALEN];
+		u8 bmc_wlan_idx;
+		u8 link_idx;
+	} __packed req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.active = enable,
+		.network_type = 0,	/* station */
+		.omac_idx = mvif->bss_conf.mt76.omac_idx,
+		.bmc_wlan_idx = mvif->sta.deflink.wcid.idx,
+	};
+
+	ether_addr_copy(req.addr, vif->addr);
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(BSS_ACTIVATE_CTRL),
+				 &req, sizeof(req), false);
+}
+
+/*
+ * Scan request: like struct mt76_connac_hw_scan_req, but the extended SSIDs
+ * are 32-bit aligned and the tail is longer.
+ */
+#define MT7921_LEGACY_SCAN_PROBE_REQS	2	/* probe requests per channel */
+#define MT7921_LEGACY_SCAN_LISTED	4	/* channel type: listed channels */
+
+struct mt7921_legacy_scan_req {
+	u8 seq_num;
+	u8 bss_idx;
+	u8 scan_type;
+	u8 ssid_type;
+	u8 ssids_num;
+	u8 probe_req_num;
+	u8 scan_func;
+	u8 version;
+	struct mt76_connac_mcu_scan_ssid ssids[4];
+	__le16 probe_delay_time;
+	__le16 channel_dwell_time;
+	__le16 timeout_value;
+	u8 channel_type;
+	u8 channels_num;
+	struct mt76_connac_mcu_scan_channel channels[32];
+	__le16 ies_len;
+	u8 ies[MT76_CONNAC_SCAN_IE_LEN];
+	u8 ext_channels_num;
+	u8 ext_ssids_num;
+	__le16 channel_min_dwell_time;
+	struct mt76_connac_mcu_scan_channel ext_channels[32];
+	u8 pad0[2];
+	struct mt76_connac_mcu_scan_ssid ext_ssids[6];
+	u8 bssid[ETH_ALEN];
+	u8 random_mac[ETH_ALEN];
+	u8 pad1[40];
+	u8 source;
+	u8 pad2[27];
+} __packed;
+
+int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,
+			      struct ieee80211_scan_request *scan_req)
+{
+	struct mt76_vif_link *mvif = (struct mt76_vif_link *)vif->drv_priv;
+	struct cfg80211_scan_request *sreq = &scan_req->req;
+	struct ieee80211_channel **scan_list = sreq->channels;
+	struct mt76_phy *mphy = phy->mt76;
+	struct mt7921_legacy_scan_req *req;
+	struct sk_buff *skb;
+	int n_ssids = 0, err, i;
+
+	BUILD_BUG_ON(sizeof(*req) != 1192);
+
+	if (test_bit(MT76_HW_SCANNING, &mphy->state))
+		return -EBUSY;
+
+	skb = mt76_mcu_msg_alloc(mphy->dev, NULL, sizeof(*req));
+	if (!skb)
+		return -ENOMEM;
+
+	set_bit(MT76_HW_SCANNING, &mphy->state);
+	mvif->scan_seq_num = (mvif->scan_seq_num + 1) & 0x7f;
+
+	req = (struct mt7921_legacy_scan_req *)skb_put_zero(skb, sizeof(*req));
+	req->seq_num = mvif->scan_seq_num | mvif->band_idx << 7;
+	req->bss_idx = mvif->idx;
+	req->scan_type = sreq->n_ssids ? 1 : 0;
+	req->version = 1;
+	req->source = 1;	/* requested by the host */
+
+	for (i = 0; i < sreq->n_ssids; i++) {
+		if (!sreq->ssids[i].ssid_len)
+			continue;
+
+		req->ssids[n_ssids].ssid_len =
+			cpu_to_le32(sreq->ssids[i].ssid_len);
+		memcpy(req->ssids[n_ssids].ssid, sreq->ssids[i].ssid,
+		       sreq->ssids[i].ssid_len);
+		n_ssids++;
+	}
+	req->ssid_type = n_ssids ? BIT(2) : BIT(0);
+	req->ssids_num = n_ssids;
+	if (n_ssids)
+		req->probe_req_num = MT7921_LEGACY_SCAN_PROBE_REQS;
+
+	/* longer channel lists are scans of the whole channel domain */
+	if (sreq->n_channels &&
+	    sreq->n_channels <= ARRAY_SIZE(req->channels) +
+				ARRAY_SIZE(req->ext_channels)) {
+		req->channel_type = MT7921_LEGACY_SCAN_LISTED;
+		req->channels_num = min_t(u8, sreq->n_channels,
+					  ARRAY_SIZE(req->channels));
+		req->ext_channels_num = sreq->n_channels - req->channels_num;
+	}
+
+	for (i = 0; i < req->channels_num + req->ext_channels_num; i++) {
+		struct mt76_connac_mcu_scan_channel *chan;
+
+		if (i < ARRAY_SIZE(req->channels))
+			chan = &req->channels[i];
+		else
+			chan = &req->ext_channels[i - ARRAY_SIZE(req->channels)];
+
+		chan->band = mt7921_legacy_band(scan_list[i]->band);
+		chan->channel_num = scan_list[i]->hw_value;
+	}
+
+	if (sreq->ie_len > 0) {
+		memcpy(req->ies, sreq->ie, sreq->ie_len);
+		req->ies_len = cpu_to_le16(sreq->ie_len);
+	}
+
+	/* come back to the operating channel between scanned channels */
+	if (vif->cfg.assoc)
+		req->scan_func |= SCAN_FUNC_SPLIT_SCAN;
+
+	memcpy(req->bssid, sreq->bssid, ETH_ALEN);
+	if (sreq->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
+		get_random_mask_addr(req->random_mac, sreq->mac_addr,
+				     sreq->mac_addr_mask);
+		req->scan_func |= SCAN_FUNC_RANDOM_MAC;
+	}
+
+	err = mt76_mcu_skb_send_msg(mphy->dev, skb, MCU_CE_CMD(START_HW_SCAN),
+				    false);
+	if (err < 0)
+		clear_bit(MT76_HW_SCANNING, &mphy->state);
+
+	return err;
+}

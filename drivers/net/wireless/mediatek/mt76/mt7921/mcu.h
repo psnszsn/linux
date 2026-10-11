@@ -33,6 +33,11 @@ struct mt7921_mcu_tx_done_event {
 	u8 rsv1[32];
 } __packed;
 
+/* commands of the legacy firmware */
+enum {
+	MCU_CE_CMD_BSS_ACTIVATE_CTRL = 0x11,
+};
+
 /* ext event table */
 enum {
 	MCU_EXT_EVENT_RATE_REPORT = 0x87,

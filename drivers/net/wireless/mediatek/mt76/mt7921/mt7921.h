@@ -199,6 +199,16 @@ struct mt7921_txpwr {
 
 extern const struct ieee80211_ops mt7921_ops;
 
+/*
+ * The Wi-Fi firmware of the MT6878 connectivity subsystem predates the unified
+ * commands: it takes legacy commands, some of them in older formats, and lacks
+ * a few extended commands. Only what is implemented for it is sent.
+ */
+static inline bool mt7921_legacy_mcu(struct mt792x_dev *dev)
+{
+	return dev->legacy_mcu;
+}
+
 u32 mt7921_reg_map(struct mt792x_dev *dev, u32 addr);
 
 int __mt7921_start(struct mt792x_phy *phy);
@@ -206,6 +216,10 @@ int mt7921_register_device(struct mt792x_dev *dev);
 void mt7921_unregister_device(struct mt792x_dev *dev);
 int mt7921_run_firmware(struct mt792x_dev *dev);
 int mt7921_mcu_fw_init(struct mt792x_dev *dev);
+int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+			      bool enable);
+int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,
+			      struct ieee80211_scan_request *scan_req);
 int mt7921_set_channel(struct mt76_phy *mphy);
 int mt7921_mcu_set_bss_pm(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			  bool enable);

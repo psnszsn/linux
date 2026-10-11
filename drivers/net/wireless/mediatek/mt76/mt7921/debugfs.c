@@ -235,6 +235,10 @@ static int mt7921_chip_reset(void *data, u64 val)
 		mt792x_reset(&dev->mt76);
 		break;
 	default:
+		/* the legacy firmware is not asked for a core dump */
+		if (mt7921_legacy_mcu(dev))
+			return -EOPNOTSUPP;
+
 		/* Collect the core dump before reset wifisys. */
 		mt792x_mutex_acquire(dev);
 		ret = mt76_connac_mcu_chip_config(&dev->mt76);
@@ -279,14 +283,18 @@ int mt7921_init_debugfs(struct mt792x_dev *dev)
 	debugfs_create_devm_seqfile(dev->mt76.dev, "txpower_sku", dir,
 				    mt7921_txpwr);
 	debugfs_create_file("tx_stats", 0400, dir, dev, &mt792x_tx_stats_fops);
-	debugfs_create_file("fw_debug", 0600, dir, dev, &fops_fw_debug);
+	/* the legacy firmware logs to its memory, not to the host */
+	if (!mt7921_legacy_mcu(dev))
+		debugfs_create_file("fw_debug", 0600, dir, dev, &fops_fw_debug);
 	debugfs_create_file("runtime-pm", 0600, dir, dev, &fops_pm);
 	debugfs_create_file("idle-timeout", 0600, dir, dev,
 			    &fops_pm_idle_timeout);
 	debugfs_create_file("chip_reset", 0600, dir, dev, &fops_reset);
 	debugfs_create_devm_seqfile(dev->mt76.dev, "runtime_pm_stats", dir,
 				    mt792x_pm_stats);
-	debugfs_create_file("deep-sleep", 0600, dir, dev, &fops_ds);
+	/* the legacy firmware sleeps without the deep sleep switch */
+	if (!mt7921_legacy_mcu(dev))
+		debugfs_create_file("deep-sleep", 0600, dir, dev, &fops_ds);
 	if (mt76_is_sdio(&dev->mt76))
 		debugfs_create_devm_seqfile(dev->mt76.dev, "sched-quota", dir,
 					    mt7921s_sched_quota_read);

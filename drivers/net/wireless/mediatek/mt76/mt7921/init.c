@@ -77,6 +77,9 @@ int mt7921_mac_init(struct mt792x_dev *dev)
 	for (i = 0; i < 2; i++)
 		mt792x_mac_init_band(dev, i);
 
+	if (mt7921_legacy_mcu(dev))
+		return 0;
+
 	return mt76_connac_mcu_set_rts_thresh(&dev->mt76, 0x92b, 0);
 }
 EXPORT_SYMBOL_GPL(mt7921_mac_init);
@@ -88,7 +91,8 @@ static int __mt7921_init_hardware(struct mt792x_dev *dev)
 	/* force firmware operation mode into normal state,
 	 * which should be set before firmware download stage.
 	 */
-	mt76_wr(dev, MT_SWDEF_MODE, MT_SWDEF_NORMAL_MODE);
+	if (!mt7921_legacy_mcu(dev))
+		mt76_wr(dev, MT_SWDEF_MODE, MT_SWDEF_NORMAL_MODE);
 	ret = mt792x_mcu_init(dev);
 	if (ret)
 		goto out;
@@ -97,9 +101,11 @@ static int __mt7921_init_hardware(struct mt792x_dev *dev)
 	if (ret)
 		goto out;
 
-	ret = mt7921_mcu_set_eeprom(dev);
-	if (ret)
-		goto out;
+	if (!mt7921_legacy_mcu(dev)) {
+		ret = mt7921_mcu_set_eeprom(dev);
+		if (ret)
+			goto out;
+	}
 
 	ret = mt7921_mac_init(dev);
 out:
@@ -164,7 +170,8 @@ static void mt7921_init_work(struct work_struct *work)
 	/* we support chip reset now */
 	dev->hw_init_done = true;
 
-	mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
+	if (!mt7921_legacy_mcu(dev))
+		mt76_connac_mcu_set_deep_sleep(&dev->mt76, dev->pm.ds_enable);
 }
 
 int mt7921_register_device(struct mt792x_dev *dev)
@@ -208,7 +215,7 @@ int mt7921_register_device(struct mt792x_dev *dev)
 	dev->pm.stats.last_doze_event = jiffies;
 
 	if (!mt76_is_usb(&dev->mt76) &&
-	    !is_mt7902(&dev->mt76)) {
+	    !is_mt7902(&dev->mt76) && !mt7921_legacy_mcu(dev)) {
 		dev->pm.enable_user = true;
 		dev->pm.enable = true;
 		dev->pm.ds_enable_user = true;
@@ -229,6 +236,9 @@ int mt7921_register_device(struct mt792x_dev *dev)
 		return ret;
 
 	hw->wiphy->reg_notifier = mt7921_regd_notifier;
+	/* scheduled scans are not implemented for the legacy firmware */
+	if (mt7921_legacy_mcu(dev))
+		hw->wiphy->max_sched_scan_reqs = 0;
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |
 			IEEE80211_HT_CAP_MAX_AMSDU;

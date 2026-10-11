@@ -559,10 +559,14 @@ static int mt7921_mcu_get_nic_capability(struct mt792x_phy *mphy)
 	} __packed * hdr;
 	struct sk_buff *skb;
 	struct mt76_phy *phy = mphy->mt76;
+	int cmd = MCU_CE_CMD(GET_NIC_CAPAB);
 	int ret, i;
 
-	ret = mt76_mcu_send_and_get_msg(phy->dev, MCU_CE_CMD(GET_NIC_CAPAB),
-					NULL, 0, true, &skb);
+	/* the legacy firmware takes it as a query */
+	if (mt7921_legacy_mcu(mphy->dev))
+		cmd = MCU_CE_QUERY(GET_NIC_CAPAB);
+
+	ret = mt76_mcu_send_and_get_msg(phy->dev, cmd, NULL, 0, true, &skb);
 	if (ret)
 		return ret;
 
@@ -897,6 +901,10 @@ int mt7921_mcu_set_chan_info(struct mt792x_phy *phy, int cmd)
 		.rx_streams = phy->mt76->antenna_mask,
 		.band_idx = phy != &dev->phy,
 	};
+
+	/* the legacy firmware switches channels itself while scanning */
+	if (mt7921_legacy_mcu(dev))
+		return 0;
 
 	if (chandef->chan->band == NL80211_BAND_6GHZ)
 		req.channel_band = 2;

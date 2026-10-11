@@ -192,7 +192,11 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
 
 	memset(status, 0, sizeof(*status));
 
-	if (rxd1 & MT_RXD1_NORMAL_BAND_IDX)
+	/*
+	 * The legacy firmware scans both bands at once, the second one
+	 * with the band 1 hardware.
+	 */
+	if ((rxd1 & MT_RXD1_NORMAL_BAND_IDX) && !mt7921_legacy_mcu(dev))
 		return -EINVAL;
 
 	if (!test_bit(MT76_STATE_RUNNING, &mphy->state))
@@ -641,9 +645,12 @@ mt7921_vif_connect_iter(void *priv, u8 *mac,
 	if (vif->type == NL80211_IFTYPE_STATION)
 		ieee80211_disconnect(vif, true);
 
-	mt76_connac_mcu_uni_add_dev(&dev->mphy, &vif->bss_conf,
-				    &mvif->bss_conf.mt76,
-				    &mvif->sta.deflink.wcid, true);
+	if (mt7921_legacy_mcu(dev))
+		mt7921_mcu_legacy_set_bss(dev, vif, true);
+	else
+		mt76_connac_mcu_uni_add_dev(&dev->mphy, &vif->bss_conf,
+					    &mvif->bss_conf.mt76,
+					    &mvif->sta.deflink.wcid, true);
 	mt7921_mcu_set_tx(dev, vif);
 
 	if (vif->type == NL80211_IFTYPE_AP) {
