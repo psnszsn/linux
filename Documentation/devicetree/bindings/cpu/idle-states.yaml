@@ -361,6 +361,7 @@ patternProperties:
         oneOf:
           - items:
               - enum:
+                  - mediatek,mt6878-s2idle
                   - qcom,idle-state-ret
                   - qcom,idle-state-spc
                   - qcom,idle-state-pc
