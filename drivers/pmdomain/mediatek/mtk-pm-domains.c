@@ -693,6 +693,18 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 	if (ret)
 		goto err_reg;
 
+	/*
+	 * The boot loader or the firmware may have left the domain on, with a
+	 * state that a new power-on sequence would destroy: only take the
+	 * clocks then.
+	 */
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SKIP_IF_ON) && scpsys_domain_is_on(pd)) {
+		ret = clk_bulk_prepare_enable(pd->num_subsys_clks, pd->subsys_clks);
+		if (ret)
+			goto err_pwr_ack;
+		return 0;
+	}
+
 	if (pd->data->ext_buck_iso_offs && MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO))
 		regmap_clear_bits(scpsys->base, pd->data->ext_buck_iso_offs,
 				  pd->data->ext_buck_iso_mask);
@@ -970,7 +982,7 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	 * late_init time.
 	 */
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF)) {
-		if (scpsys_pd_is_on(pd))
+		if (scpsys_pd_is_on(pd) && !MTK_SCPD_CAPS(pd, MTK_SCPD_SKIP_IF_ON))
 			dev_warn(scpsys->dev,
 				 "%pOF: A default off power domain has been ON\n", node);
 	} else {
