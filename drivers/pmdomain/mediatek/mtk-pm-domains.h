@@ -146,6 +146,8 @@ enum scpsys_mtcmos_type {
 	SCPSYS_MTCMOS_TYPE_MAX
 };
 
+struct scpsys_hwv_domain_data;
+
 /**
  * struct scpsys_domain_data - scp domain data for power on/off flow
  * @name: The name of the power domain.
@@ -159,6 +161,8 @@ enum scpsys_mtcmos_type {
  * @caps: The flag for active wake-up action.
  * @rtff_type: The power domain RTFF HW type
  * @bp_cfg: bus protection configuration for any subsystem
+ * @hwv: hardware voter data, for a domain of a direct control power
+ *       controller that is switched through a hardware voter instead
  */
 struct scpsys_domain_data {
 	const char *name;
@@ -174,6 +178,7 @@ struct scpsys_domain_data {
 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
 	int pwr_sta_offs;
 	int pwr_sta2nd_offs;
+	const struct scpsys_hwv_domain_data *hwv;
 };
 
 /**

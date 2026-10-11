@@ -61,6 +61,7 @@ struct scpsys_domain {
 	struct generic_pm_domain genpd;
 	const struct scpsys_domain_data *data;
 	const struct scpsys_hwv_domain_data *hwv_data;
+	struct regmap *hwv_regmap;
 	struct scpsys *scpsys;
 	int num_clks;
 	struct clk_bulk_data *clks;
@@ -112,7 +113,7 @@ static bool scpsys_hwv_domain_is_disable_done(struct scpsys_domain *pd)
 	u32 val[2];
 	u32 mask = BIT(hwv->setclr_bit);
 
-	regmap_multi_reg_read(pd->scpsys->base, regs, val, 2);
+	regmap_multi_reg_read(pd->hwv_regmap, regs, val, 2);
 
 	/* Disable is done when the bit is set in DONE, cleared in CLR_STA */
 	return (val[0] & mask) && !(val[1] & mask);
@@ -125,10 +126,18 @@ static bool scpsys_hwv_domain_is_enable_done(struct scpsys_domain *pd)
 	u32 val[3];
 	u32 mask = BIT(hwv->setclr_bit);
 
-	regmap_multi_reg_read(pd->scpsys->base, regs, val, 3);
+	regmap_multi_reg_read(pd->hwv_regmap, regs, val, 3);
 
 	/* Enable is done when the bit is set in DONE and EN, cleared in SET_STA */
 	return (val[0] & mask) && (val[1] & mask) && !(val[2] & mask);
+}
+
+static bool scpsys_pd_is_on(struct scpsys_domain *pd)
+{
+	if (pd->hwv_data)
+		return scpsys_hwv_domain_is_enable_done(pd);
+
+	return scpsys_domain_is_on(pd);
 }
 
 static int scpsys_sec_infra_power_on(bool on)
@@ -343,7 +352,7 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 		goto err_disable_clks;
 
 	/* Make sure the HW Voter is idle and able to accept commands */
-	ret = regmap_read_poll_timeout_atomic(scpsys->base, hwv->done, val,
+	ret = regmap_read_poll_timeout_atomic(pd->hwv_regmap, hwv->done, val,
 					      val & BIT(hwv->setclr_bit),
 					      MTK_HWV_POLL_DELAY_US,
 					      MTK_HWV_POLL_TIMEOUT);
@@ -356,13 +365,13 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 	 * Instruct the HWV to power on the MTCMOS (power domain): after that,
 	 * the same bit will be unset immediately by the hardware.
 	 */
-	regmap_write(scpsys->base, hwv->set, BIT(hwv->setclr_bit));
+	regmap_write(pd->hwv_regmap, hwv->set, BIT(hwv->setclr_bit));
 
 	/*
 	 * Wait until the HWV sets the bit again, signalling that its internal
 	 * state machine was started and it now processing the vote command.
 	 */
-	ret = regmap_read_poll_timeout_atomic(scpsys->base, hwv->set, val,
+	ret = regmap_read_poll_timeout_atomic(pd->hwv_regmap, hwv->set, val,
 					      val & BIT(hwv->setclr_bit),
 					      MTK_HWV_PREPARE_DELAY_US,
 					      MTK_HWV_PREPARE_TIMEOUT);
@@ -402,7 +411,6 @@ err_infra:
 static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
 {
 	const struct scpsys_hwv_domain_data *hwv = pd->hwv_data;
-	struct scpsys *scpsys = pd->scpsys;
 	u32 val;
 	int ret;
 
@@ -417,7 +425,7 @@ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
 		goto err_infra;
 
 	/* Make sure the HW Voter is idle and able to accept commands */
-	ret = regmap_read_poll_timeout_atomic(scpsys->base, hwv->done, val,
+	ret = regmap_read_poll_timeout_atomic(pd->hwv_regmap, hwv->done, val,
 					      val & BIT(hwv->setclr_bit),
 					      MTK_HWV_POLL_DELAY_US,
 					      MTK_HWV_POLL_TIMEOUT);
@@ -429,13 +437,13 @@ static int scpsys_hwv_power_off_internal(struct scpsys_domain *pd)
 	 * Instruct the HWV to power off the MTCMOS (power domain): differently
 	 * from poweron, the bit will be kept set.
 	 */
-	regmap_write(scpsys->base, hwv->clr, BIT(hwv->setclr_bit));
+	regmap_write(pd->hwv_regmap, hwv->clr, BIT(hwv->setclr_bit));
 
 	/*
 	 * Wait until the HWV clears the bit, signalling that its internal
 	 * state machine was started and it now processing the clear command.
 	 */
-	ret = regmap_read_poll_timeout_atomic(scpsys->base, hwv->clr, val,
+	ret = regmap_read_poll_timeout_atomic(pd->hwv_regmap, hwv->clr, val,
 					      !(val & BIT(hwv->setclr_bit)),
 					      MTK_HWV_PREPARE_DELAY_US,
 					      MTK_HWV_PREPARE_TIMEOUT);
@@ -831,7 +839,8 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		}
 
 		domain_data = &scpsys->soc_data->domains_data[id];
-		hwv_domain_data = NULL;
+		/* A domain of a direct control SoC may be hardware voted. */
+		hwv_domain_data = domain_data->hwv;
 
 		if (domain_data->sta_mask == 0) {
 			dev_err(scpsys->dev, "%pOF: undefined domain id %d\n", node, id);
@@ -860,6 +869,16 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	pd->data = domain_data;
 	pd->hwv_data = hwv_domain_data;
 	pd->scpsys = scpsys;
+
+	if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER) {
+		pd->hwv_regmap = scpsys->base;
+	} else if (pd->hwv_data) {
+		pd->hwv_regmap = syscon_regmap_lookup_by_phandle(node,
+								 "mediatek,hardware-voter");
+		if (IS_ERR(pd->hwv_regmap))
+			return dev_err_cast_probe(scpsys->dev, pd->hwv_regmap,
+						  "%pOF: no hardware voter\n", node);
+	}
 
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_DOMAIN_SUPPLY)) {
 		pd->supply = devm_of_regulator_get_optional(scpsys->dev, node, "domain");
@@ -932,7 +951,7 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	else
 		pd->genpd.name = node->name;
 
-	if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_DIRECT_CTL) {
+	if (!pd->hwv_data) {
 		pd->genpd.power_off = scpsys_power_off;
 		pd->genpd.power_on = scpsys_power_on;
 	} else {
@@ -940,7 +959,8 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		pd->genpd.power_on = scpsys_hwv_power_on;
 
 		/* HW-Voter code can be invoked in atomic context */
-		pd->genpd.flags |= GENPD_FLAG_IRQ_SAFE;
+		if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER)
+			pd->genpd.flags |= GENPD_FLAG_IRQ_SAFE;
 	}
 
 	/*
@@ -950,14 +970,7 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 	 * late_init time.
 	 */
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_KEEP_DEFAULT_OFF)) {
-		bool domain_is_on;
-
-		if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER)
-			domain_is_on = scpsys_hwv_domain_is_enable_done(pd);
-		else
-			domain_is_on = scpsys_domain_is_on(pd);
-
-		if (domain_is_on)
+		if (scpsys_pd_is_on(pd))
 			dev_warn(scpsys->dev,
 				 "%pOF: A default off power domain has been ON\n", node);
 	} else {
@@ -1046,7 +1059,6 @@ err_put_node:
 
 static void scpsys_remove_one_domain(struct scpsys_domain *pd)
 {
-	struct scpsys *scpsys = pd->scpsys;
 	int ret;
 
 	/*
@@ -1059,11 +1071,10 @@ static void scpsys_remove_one_domain(struct scpsys_domain *pd)
 			"failed to remove domain '%s' : %d - state may be inconsistent\n",
 			pd->genpd.name, ret);
 
-	if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_HW_VOTER) {
-		if (scpsys_hwv_domain_is_enable_done(pd))
+	if (scpsys_pd_is_on(pd)) {
+		if (pd->hwv_data)
 			scpsys_hwv_power_off_internal(pd);
-	} else {
-		if (scpsys_domain_is_on(pd))
+		else
 			scpsys_power_off_internal(pd);
 	}
 
