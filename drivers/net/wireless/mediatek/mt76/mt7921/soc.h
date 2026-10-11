@@ -23,6 +23,11 @@ struct mt7921a_dev {
 	const u8 *nvram;
 	size_t nvram_len;
 
+	/* radio calibration result, restored on power-on */
+	void *cal;
+	u32 cal_offset;
+	u32 cal_len;
+
 	int irq;
 
 	/* WFSYS powered: its registers are reachable */

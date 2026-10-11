@@ -1227,6 +1227,7 @@ static void mt7921a_remove(struct platform_device *pdev)
 	mt7921a_dma_free(dev);
 	skb_queue_purge(&dev->mt76.mcu.res_q);
 
+	kvfree(sdev->cal);
 	mt76_free_device(&dev->mt76);
 }
 
