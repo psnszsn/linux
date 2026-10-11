@@ -185,6 +185,17 @@
 #define MTK_IOMMU_SEC_BANK_BACKUP	2
 #define MTK_IOMMU_SEC_BANK_RESTORE	3
 
+/*
+ * GenieZone HyperMMU fast calls. With HyperMMU type 2, the IOMMU walks a
+ * shadow page table that GenieZone builds from ours: it traps the page
+ * table base write and only picks up our page table changes when told
+ * to with HYP_PMM_HYPMMU_TYPE2_INV.
+ */
+#define HYP_PMM_GET_HYPMMU_TYPE2_EN		0xbb00ffa4
+#define HYP_PMM_REG_HYPMMU_SHARE_REGION		0xbb00ffa5
+#define HYP_PMM_HYPMMU_TYPE2_INV		0xbb00ffa7
+#define HYP_PMM_PFN(iova)			((iova) >> 12)
+
 #define MTK_LARB_COM_MAX	8
 #define MTK_LARB_SUBCOM_MAX	8
 
@@ -210,6 +221,16 @@ enum mtk_iommu_plat {
 struct mtk_iommu_iova_region {
 	dma_addr_t		iova_base;
 	unsigned long long	size;
+};
+
+/*
+ * A range of the normal region reserved for other users. A protected one
+ * belongs to the secure world and is registered with GenieZone.
+ */
+struct mtk_iommu_hyp_region {
+	dma_addr_t		iova_base;
+	unsigned long long	size;
+	bool			protect;
 };
 
 struct mtk_iommu_suspend_reg {
@@ -269,6 +290,11 @@ struct mtk_iommu_plat_data {
 	};
 
 	unsigned char       larbid_remap[MTK_LARB_COM_MAX][MTK_LARB_SUBCOM_MAX];
+
+	/* IOMMU_SEC_EN: GenieZone page table ID and reserved ranges */
+	u8					hyp_tab_id;
+	unsigned int				hyp_region_nr;
+	const struct mtk_iommu_hyp_region	*hyp_region;
 };
 
 struct mtk_iommu_bank_data {
@@ -309,6 +335,7 @@ struct mtk_iommu_data {
 	struct mtk_smi_larb_iommu	larb_imu[MTK_LARB_NR_MAX];
 
 	bool				sec_bank_ready; /* IOMMU_SEC_EN */
+	bool				hyp_type2; /* GenieZone HyperMMU type 2 */
 };
 
 struct mtk_iommu_domain {
@@ -383,6 +410,15 @@ static const struct mtk_iommu_iova_region single_domain[] = {
 /* MT6878 display IOMMU: one 16 GiB normal region */
 static const struct mtk_iommu_iova_region mt6878_single_domain[] = {
 	{ .iova_base = SZ_4K,	.size = SZ_4G * 4ULL - SZ_4K },
+};
+
+/* Reserved ranges in the MT6878 display IOMMU's normal region */
+static const struct mtk_iommu_hyp_region mt6878_hyp_region[] = {
+	{ 0x106000000ULL, SZ_32M, false },		/* LK_RESV */
+	{ 0x108000000ULL, SZ_64M, true },		/* CCU0 */
+	{ 0x10c000000ULL, SZ_64M, true },		/* CCU1 */
+	{ 0x110000000ULL, 0x60000000ULL, true },	/* VDO_UP */
+	{ 0x170000000ULL, 0x90000000ULL, false },	/* VDEC */
 };
 
 #define MT8192_MULTI_REGION_NR_MAX	6
@@ -717,6 +753,64 @@ static int mtk_iommu_sec_bank_cmd(struct mtk_iommu_data *data, unsigned int cmd)
 	return 0;
 }
 
+static bool mtk_iommu_hyp_type2_enabled(void)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(HYP_PMM_GET_HYPMMU_TYPE2_EN, 0, 0, 0, 0, 0, 0, 0, &res);
+	return res.a0 == 1;
+}
+
+/* Register the secure world's ranges with GenieZone. */
+static int mtk_iommu_hyp_share_regions(struct mtk_iommu_data *data)
+{
+	const struct mtk_iommu_plat_data *plat_data = data->plat_data;
+	const struct mtk_iommu_hyp_region *r;
+	struct arm_smccc_res res;
+	unsigned int i;
+
+	for (i = 0; i < plat_data->hyp_region_nr; i++) {
+		r = &plat_data->hyp_region[i];
+		if (!r->protect)
+			continue;
+
+		arm_smccc_smc(HYP_PMM_REG_HYPMMU_SHARE_REGION,
+			      HYP_PMM_PFN(r->iova_base), HYP_PMM_PFN(r->size),
+			      plat_data->hyp_tab_id, 0, 0, 0, 0, &res);
+		if (res.a0) {
+			dev_err(data->dev,
+				"Failed to register the HyperMMU region %pad: %#lx\n",
+				&r->iova_base, res.a0);
+			return -EIO;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Make GenieZone pick up our page table changes in [iova, iova + size),
+ * before the TLB is flushed.
+ */
+static int mtk_iommu_hyp_sync(struct mtk_iommu_data *data, unsigned long iova,
+			      size_t size)
+{
+	struct arm_smccc_res res;
+
+	if (!data->hyp_type2)
+		return 0;
+
+	arm_smccc_smc(HYP_PMM_HYPMMU_TYPE2_INV, MTK_IOMMU_TLB_ADDR(iova),
+		      MTK_IOMMU_TLB_ADDR(iova + size - 1),
+		      data->plat_data->hyp_tab_id, 0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_err_ratelimited(data->dev,
+				    "HyperMMU sync of [%#lx, +%#zx) failed: %#lx\n",
+				    iova, size, res.a0);
+		return -EIO;
+	}
+	return 0;
+}
+
 static void mtk_iommu_bank_int_enable(const struct mtk_iommu_bank_data *bank)
 {
 	u32 regval;
@@ -770,6 +864,21 @@ static int mtk_iommu_domain_finalise(struct mtk_iommu_domain *dom,
 		dom->cfg.oas = data->enable_4GB ? 33 : 32;
 	else
 		dom->cfg.oas = 35;
+
+	/*
+	 * With HyperMMU type 2, GenieZone reads our page table with the CPU,
+	 * no cache maintenance is needed. The secure world's ranges are
+	 * registered before any mapping exists.
+	 */
+	if (MTK_IOMMU_HAS_FLAG(data->plat_data, IOMMU_SEC_EN) &&
+	    mtk_iommu_hyp_type2_enabled()) {
+		int ret = mtk_iommu_hyp_share_regions(data);
+
+		if (ret)
+			return ret;
+		data->hyp_type2 = true;
+		dom->cfg.coherent_walk = true;
+	}
 
 	dom->iop = alloc_io_pgtable_ops(ARM_V7S, &dom->cfg, data);
 	if (!dom->iop) {
@@ -947,6 +1056,7 @@ static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
 	if (gather->start > gather->end)
 		return;
 
+	mtk_iommu_hyp_sync(dom->bank->parent_data, gather->start, length);
 	mtk_iommu_tlb_flush_range_sync(gather->start, length, dom->bank);
 }
 
@@ -954,6 +1064,11 @@ static int mtk_iommu_sync_map(struct iommu_domain *domain, unsigned long iova,
 			      size_t size)
 {
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
+	int ret;
+
+	ret = mtk_iommu_hyp_sync(dom->bank->parent_data, iova, size);
+	if (ret)
+		return ret;
 
 	mtk_iommu_tlb_flush_range_sync(iova, size, dom->bank);
 	return 0;
@@ -1163,6 +1278,17 @@ static void mtk_iommu_get_resv_regions(struct device *dev,
 		region = iommu_alloc_resv_region(resv->iova_base, resv->size,
 						 prot, IOMMU_RESV_RESERVED,
 						 GFP_KERNEL);
+		if (!region)
+			return;
+
+		list_add_tail(&region->list, head);
+	}
+
+	for (i = 0; i < data->plat_data->hyp_region_nr; i++) {
+		const struct mtk_iommu_hyp_region *r = &data->plat_data->hyp_region[i];
+
+		region = iommu_alloc_resv_region(r->iova_base, r->size, prot,
+						 IOMMU_RESV_RESERVED, GFP_KERNEL);
 		if (!region)
 			return;
 
@@ -1798,6 +1924,9 @@ static const struct mtk_iommu_plat_data mt6878_data_disp = {
 	.banks_enable	= {true},
 	.iova_region	= mt6878_single_domain,
 	.iova_region_nr	= ARRAY_SIZE(mt6878_single_domain),
+	.hyp_tab_id	= 0,	/* MM page table */
+	.hyp_region	= mt6878_hyp_region,
+	.hyp_region_nr	= ARRAY_SIZE(mt6878_hyp_region),
 };
 
 static const unsigned int mt8192_larb_region_msk[MT8192_MULTI_REGION_NR_MAX][MTK_LARB_NR_MAX] = {
