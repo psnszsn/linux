@@ -12,6 +12,8 @@
 #include <linux/of_platform.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset.h>
 #include <linux/units.h>
 
@@ -49,6 +51,7 @@
 #define DSI_RESET			BIT(0)
 #define DSI_EN				BIT(1)
 #define DPHY_RESET			BIT(2)
+#define DSI_CM_WAIT_DATA_EVERY_LINE_EN	BIT(24)
 
 #define DSI_MODE_CTRL		0x14
 #define MODE				(3)
@@ -111,6 +114,33 @@
 
 #define DSI_RACK		0x84
 #define RACK				BIT(0)
+
+#define DSI_MEM_CONTI		0x90
+#define DSI_WMEM_CONTI			0x3c
+#define DSI_RESERVED		0xf0
+#define DSI_VDE_BLOCK_ULTRA		BIT(29)
+#define DSI_DEBUG_SEL		0x170
+#define MM_RST_SEL			BIT(10)
+
+/* TX line buffer (IPM 1.8) */
+#define DSI_BUF_CON0		0x400
+#define BUF_BUF_EN			BIT(0)
+#define DSI_BUF_CON1		0x404
+#define BUF_CON1_THRESHOLD		GENMASK(14, 0)
+#define BUF_CON1_SRAM_SIZE		GENMASK(31, 16)
+#define DSI_TX_BUF_RW_TIMES	0x410
+#define DSI_BUF_SODI_HIGH	0x414
+#define DSI_BUF_SODI_LOW	0x418
+#define DSI_BUF_PREULTRA_HIGH	0x424
+#define DSI_BUF_PREULTRA_LOW	0x428
+#define DSI_BUF_ULTRA_HIGH	0x42c
+#define DSI_BUF_ULTRA_LOW	0x430
+#define DSI_BUF_URGENT_HIGH	0x434
+#define DSI_BUF_URGENT_LOW	0x438
+#define DSI_BUF_THRESHOLD		GENMASK(19, 0)
+#define DSI_BUF_IN_WIDTH		16
+#define DSI_BUF_UNIT			32
+#define DSI_SRAM_UNIT			32
 
 #define DSI_PHY_LCCON		0x104
 #define LC_HS_TX_EN			BIT(0)
@@ -205,6 +235,17 @@ struct mtk_dsi_driver_data {
 	bool has_dsc;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
+	/*
+	 * The bootloader leaves the DSI running: its power and clocks are held
+	 * from probe and only released in system sleep, and the interrupt is
+	 * only enabled while the link is powered.
+	 */
+	bool keep_powered;
+	/* TX line buffer: MMSYS clock and urgent FIFO levels for its thresholds */
+	bool has_tx_buffer;
+	u32 mmsys_clk_mhz;
+	u32 urgent_lo_fifo_us;
+	u32 urgent_hi_fifo_us;
 };
 
 struct mtk_dsi {
@@ -425,6 +466,9 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
 		regval |= EXT_TE_EN;
 
 	writel(regval, dsi->regs + DSI_TXRX_CTRL);
+
+	if (dsi->driver_data->has_tx_buffer)
+		writel(DSI_WMEM_CONTI, dsi->regs + DSI_MEM_CONTI);
 }
 
 /* bytes per line: the compressed chunks of a line, or the raw pixels */
@@ -441,6 +485,55 @@ static u32 mtk_dsi_ps_wc(struct mtk_dsi *dsi)
 		dsi_buf_bpp = 3;
 
 	return dsi->vm.hactive * dsi_buf_bpp;
+}
+
+/*
+ * Command mode: set up the TX line buffer. Its thresholds, in 32-byte units,
+ * follow the link data rate; the SRAM size is read back from the hardware.
+ */
+static void mtk_dsi_tx_buf_config(struct mtk_dsi *dsi)
+{
+	const struct mtk_dsi_driver_data *dd = dsi->driver_data;
+	u32 data_rate = dsi->data_rate / HZ_PER_MHZ;	/* per lane */
+	u32 lane_rate = data_rate * dsi->lanes / 8 / DSI_BUF_UNIT;
+	u32 buf_bpp = dsi->dsc ? (dsi->dsc->bits_per_pixel >> 4) / 8 : 3;
+	u32 fill_rate, sram, threshold;
+	s32 sodi_hi;
+
+	if (!mtk_dsi_is_cmd_mode(dsi))
+		return;
+
+	buf_bpp = max(buf_bpp, 1);
+
+	mtk_dsi_mask(dsi, DSI_CON_CTRL, DSI_CM_WAIT_DATA_EVERY_LINE_EN, 0);
+
+	threshold = 25 * data_rate * dsi->lanes / 8 / DSI_BUF_UNIT;
+	mtk_dsi_mask(dsi, DSI_BUF_CON1, BUF_CON1_THRESHOLD, threshold);
+	mtk_dsi_mask(dsi, DSI_DEBUG_SEL, MM_RST_SEL, MM_RST_SEL);
+	/* ultra signal between SOF and VACT */
+	mtk_dsi_mask(dsi, DSI_RESERVED, DSI_VDE_BLOCK_ULTRA, 0);
+
+	fill_rate = dd->mmsys_clk_mhz * buf_bpp / DSI_BUF_UNIT;
+	sram = FIELD_GET(BUF_CON1_SRAM_SIZE, readl(dsi->regs + DSI_BUF_CON1)) *
+	       DSI_SRAM_UNIT / DSI_BUF_UNIT;
+	/* the link can drain faster than the buffer fills: no wrap-around */
+	sodi_hi = (s32)sram - 12 * ((s32)fill_rate - (s32)lane_rate) / 10;
+	sodi_hi = clamp(sodi_hi, 0, (s32)sram);
+
+	writel(sodi_hi & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_SODI_HIGH);
+	writel((28 * lane_rate) & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_SODI_LOW);
+	writel((26 * lane_rate) & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_PREULTRA_HIGH);
+	writel((25 * lane_rate) & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_PREULTRA_LOW);
+	writel((25 * lane_rate) & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_ULTRA_HIGH);
+	writel((23 * lane_rate) & DSI_BUF_THRESHOLD, dsi->regs + DSI_BUF_ULTRA_LOW);
+	writel((dd->urgent_hi_fifo_us * lane_rate) & DSI_BUF_THRESHOLD,
+	       dsi->regs + DSI_BUF_URGENT_HIGH);
+	writel((dd->urgent_lo_fifo_us * lane_rate) & DSI_BUF_THRESHOLD,
+	       dsi->regs + DSI_BUF_URGENT_LOW);
+
+	writel(DIV_ROUND_UP(mtk_dsi_ps_wc(dsi) * dsi->vm.vactive, DSI_BUF_IN_WIDTH),
+	       dsi->regs + DSI_TX_BUF_RW_TIMES);
+	mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_BUF_EN, BUF_BUF_EN);
 }
 
 static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
@@ -819,9 +912,15 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_phy_timconfig(dsi);
 
 	mtk_dsi_ps_control(dsi, true);
+	if (dsi->driver_data->has_tx_buffer)
+		mtk_dsi_tx_buf_config(dsi);
 	mtk_dsi_set_vm_cmd(dsi);
 	mtk_dsi_config_vdo_timing(dsi);
+	if (dsi->driver_data->keep_powered)
+		writel(0, dsi->regs + DSI_INTSTA);
 	mtk_dsi_set_interrupt_enable(dsi);
+	if (dsi->driver_data->keep_powered)
+		enable_irq(dsi->irq);
 
 	return 0;
 err_disable_engine_clk:
@@ -856,6 +955,12 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	/* a command-mode engine never raises VM_DONE */
 	if (!mtk_dsi_is_cmd_mode(dsi))
 		mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
+
+	if (dsi->driver_data->keep_powered) {
+		writel(0, dsi->regs + DSI_INTEN);
+		disable_irq(dsi->irq);
+	}
+
 	mtk_dsi_reset_engine(dsi);
 	mtk_dsi_lane0_ulp_mode_enter(dsi);
 	mtk_dsi_clk_ulp_mode_enter(dsi);
@@ -1364,6 +1469,55 @@ static const struct mipi_dsi_host_ops mtk_dsi_ops = {
 	.transfer = mtk_dsi_host_transfer,
 };
 
+static void mtk_dsi_pm_put(void *data)
+{
+	pm_runtime_put(data);
+}
+
+static void mtk_dsi_clk_disable(void *data)
+{
+	clk_disable_unprepare(data);
+}
+
+/* Take over the running DSI: hold its power and clocks, mask its interrupts */
+static int mtk_dsi_keep_powered(struct mtk_dsi *dsi)
+{
+	struct device *dev = dsi->host.dev;
+	int ret;
+
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to power on\n");
+
+	ret = devm_add_action_or_reset(dev, mtk_dsi_pm_put, dev);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(dsi->engine_clk);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable engine clock\n");
+
+	ret = devm_add_action_or_reset(dev, mtk_dsi_clk_disable, dsi->engine_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(dsi->digital_clk);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to enable digital clock\n");
+
+	ret = devm_add_action_or_reset(dev, mtk_dsi_clk_disable, dsi->digital_clk);
+	if (ret)
+		return ret;
+
+	writel(0, dsi->regs + DSI_INTEN);
+
+	return 0;
+}
+
 static int mtk_dsi_probe(struct platform_device *pdev)
 {
 	struct mtk_dsi *dsi;
@@ -1416,16 +1570,21 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dsi);
 
+	if (dsi->driver_data->keep_powered) {
+		ret = mtk_dsi_keep_powered(dsi);
+		if (ret)
+			return ret;
+	}
+
+	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+			       dsi->driver_data->keep_powered ? IRQF_NO_AUTOEN : 0,
+			       dev_name(&pdev->dev), dsi);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
+
 	ret = mipi_dsi_host_register(&dsi->host);
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
-
-	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
-			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
-	if (ret) {
-		mipi_dsi_host_unregister(&dsi->host);
-		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
-	}
 
 	dsi->bridge.of_node = dev->of_node;
 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
@@ -1479,8 +1638,26 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
 	.support_per_frame_lp = true,
 };
 
+static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
+	.reg_cmdq_off = 0xd00,
+	.reg_vm_cmd_off = 0x200,
+	.reg_shadow_dbg_off = 0xc00,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+	.cmdq_long_packet_ctl = true,
+	.support_per_frame_lp = true,
+	.cmd_mode = true,
+	.has_dsc = true,
+	.keep_powered = true,
+	.has_tx_buffer = true,
+	.mmsys_clk_mhz = 208,
+	.urgent_lo_fifo_us = 14,
+	.urgent_hi_fifo_us = 15,
+};
+
 static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },
+	{ .compatible = "mediatek,mt6878-dsi", .data = &mt6878_dsi_driver_data },
 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
@@ -1490,11 +1667,52 @@ static const struct of_device_id mtk_dsi_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, mtk_dsi_of_match);
 
+/* The display is suspended in the prepare phase, the DSI is off by now. */
+static int mtk_dsi_suspend_late(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	if (!dsi->driver_data->keep_powered)
+		return 0;
+
+	if (dsi->refcount)
+		return -EBUSY;
+
+	clk_disable_unprepare(dsi->digital_clk);
+	clk_disable_unprepare(dsi->engine_clk);
+
+	return 0;
+}
+
+static int mtk_dsi_resume_early(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	int ret;
+
+	if (!dsi->driver_data->keep_powered)
+		return 0;
+
+	ret = clk_prepare_enable(dsi->engine_clk);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(dsi->digital_clk);
+	if (ret)
+		clk_disable_unprepare(dsi->engine_clk);
+
+	return ret;
+}
+
+static const struct dev_pm_ops mtk_dsi_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(mtk_dsi_suspend_late, mtk_dsi_resume_early)
+};
+
 struct platform_driver mtk_dsi_driver = {
 	.probe = mtk_dsi_probe,
 	.remove = mtk_dsi_remove,
 	.driver = {
 		.name = "mtk-dsi",
 		.of_match_table = mtk_dsi_of_match,
+		.pm = pm_sleep_ptr(&mtk_dsi_pm_ops),
 	},
 };
