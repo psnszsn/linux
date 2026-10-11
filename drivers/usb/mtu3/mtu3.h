@@ -211,6 +211,7 @@ struct mtu3_gpd_ring {
 *		extcon at the same time, and extcon is deprecated.
 * @role_sw_used : true when the USB Role Switch is used.
 * @is_u3_drd: whether port0 supports usb3.0 dual-role device or not
+* @force_mode: the last mode set by ssusb_set_force_mode()
 * @manual_drd_enabled: it's true when supports dual-role device by debugfs
 *		to switch host/device modes depending on user input.
 */
@@ -224,8 +225,12 @@ struct otg_switch_mtk {
 	struct usb_role_switch *role_sw;
 	bool role_sw_used;
 	bool is_u3_drd;
+	enum mtu3_dr_force_mode force_mode;
 	bool manual_drd_enabled;
 };
+
+/* Number of IPPC registers checked for context loss across system sleep */
+#define SSUSB_PM_CTX_NUM	3
 
 /**
  * struct ssusb_mtk - SuperSpeed USB descriptor (MTK)
@@ -250,6 +255,8 @@ struct otg_switch_mtk {
  * @spm_req_release: release the SPM resource request in system sleep
  * @spm_req_released: the SPM resource request is currently released
  * @spm_ctrl_saved: SPM request control value to restore on resume
+ * @pm_ctx: IPPC registers saved in system suspend to detect context loss
+ * @pm_ctx_valid: @pm_ctx holds values saved in the last system suspend
  */
 struct ssusb_mtk {
 	struct device *dev;
@@ -281,6 +288,9 @@ struct ssusb_mtk {
 	bool spm_req_release;
 	bool spm_req_released;
 	u32 spm_ctrl_saved;
+	/* IP context check across system sleep */
+	u32 pm_ctx[SSUSB_PM_CTX_NUM];
+	bool pm_ctx_valid;
 };
 
 /**

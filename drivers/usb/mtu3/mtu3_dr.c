@@ -100,6 +100,16 @@ static void switch_port_to_device(struct ssusb_mtk *ssusb)
 	ssusb_check_clocks(ssusb, check_clk);
 }
 
+/* Re-apply the current role of port 0 after the IP has been reset */
+void ssusb_dr_reapply_role(struct ssusb_mtk *ssusb)
+{
+	if (ssusb->is_host)
+		switch_port_to_host(ssusb);
+	else
+		switch_port_to_device(ssusb);
+	ssusb_set_force_mode(ssusb, ssusb->otg_switch.force_mode);
+}
+
 int ssusb_set_vbus(struct otg_switch_mtk *otg_sx, int is_on)
 {
 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
@@ -256,6 +266,7 @@ void ssusb_set_force_mode(struct ssusb_mtk *ssusb,
 		return;
 	}
 	mtu3_writel(ssusb->ippc_base, SSUSB_U2_CTRL(0), value);
+	ssusb->otg_switch.force_mode = mode;
 }
 
 static int ssusb_role_sw_set(struct usb_role_switch *sw, enum usb_role role)

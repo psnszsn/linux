@@ -530,6 +530,77 @@ static void mtu3_remove(struct platform_device *pdev)
 	pm_runtime_set_suspended(&pdev->dev);
 }
 
+/*
+ * When the SoC turns off vcore in system sleep, the SSUSB IP and its PHY
+ * lose their register context, and the gadget does not enumerate again
+ * after resume. Save a few IPPC registers in suspend and, if they differ on
+ * resume, redo the probe-time initialization of the IP.
+ */
+static uint pm_reinit = 1;
+module_param(pm_reinit, uint, 0644);
+MODULE_PARM_DESC(pm_reinit,
+		 "re-init IP on system resume: 0 never, 1 on context loss, 2 always");
+
+static const u32 ssusb_pm_ctx_regs[] = {
+	U3D_SSUSB_IP_PW_CTRL1, U3D_SSUSB_IP_PW_CTRL2, U3D_SSUSB_U2_CTRL_0P,
+};
+
+static_assert(ARRAY_SIZE(ssusb_pm_ctx_regs) == SSUSB_PM_CTX_NUM);
+
+static void ssusb_pm_ctx_save(struct ssusb_mtk *ssusb)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(ssusb_pm_ctx_regs); i++)
+		ssusb->pm_ctx[i] = mtu3_readl(ssusb->ippc_base,
+					      ssusb_pm_ctx_regs[i]);
+	ssusb->pm_ctx_valid = true;
+}
+
+static bool ssusb_pm_ctx_lost(struct ssusb_mtk *ssusb)
+{
+	bool lost = false;
+	int i;
+
+	if (!ssusb->pm_ctx_valid)
+		return false;
+	ssusb->pm_ctx_valid = false;
+
+	for (i = 0; i < ARRAY_SIZE(ssusb_pm_ctx_regs); i++) {
+		if (mtu3_readl(ssusb->ippc_base, ssusb_pm_ctx_regs[i]) !=
+		    ssusb->pm_ctx[i])
+			lost = true;
+	}
+
+	return lost;
+}
+
+static void ssusb_ip_reinit(struct ssusb_mtk *ssusb)
+{
+	int ret;
+
+	dev_dbg(ssusb->dev, "re-initializing IP after system sleep\n");
+
+	/* the PHY is in the same power domain */
+	ssusb_phy_power_off(ssusb);
+	ssusb_phy_exit(ssusb);
+	ret = ssusb_phy_init(ssusb);
+	if (ret)
+		dev_err(ssusb->dev, "failed to init phy: %d\n", ret);
+	ret = ssusb_phy_power_on(ssusb);
+	if (ret)
+		dev_err(ssusb->dev, "failed to power on phy: %d\n", ret);
+
+	/* same order as in probe */
+	ssusb_ip_sw_reset(ssusb);
+	ssusb_gadget_reinit(ssusb);
+	if (ssusb->dr_mode != USB_DR_MODE_PERIPHERAL)
+		ssusb_host_enable(ssusb);
+	if (ssusb->dr_mode == USB_DR_MODE_OTG)
+		ssusb_dr_reapply_role(ssusb);
+	ssusb_gadget_restore_state(ssusb);
+}
+
 static int resume_ip_and_ports(struct ssusb_mtk *ssusb, pm_message_t msg)
 {
 	switch (ssusb->dr_mode) {
@@ -589,6 +660,8 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 	if (ret)
 		goto sleep_err;
 
+	if (msg.event == PM_EVENT_SUSPEND)
+		ssusb_pm_ctx_save(ssusb);
 	ssusb_phy_power_off(ssusb);
 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
 	ssusb_wakeup_set(ssusb, true);
@@ -617,6 +690,14 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
 	if (ret)
 		goto phy_err;
 
+	if (msg.event == PM_EVENT_SUSPEND) {
+		bool lost = ssusb_pm_ctx_lost(ssusb);
+
+		if (pm_reinit == 2 || (pm_reinit == 1 && lost))
+			ssusb_ip_reinit(ssusb);
+	}
+
+	/* after a re-init, so that the request lands in live registers */
 	ssusb_spm_req_restore(ssusb);
 
 	return resume_ip_and_ports(ssusb, msg);

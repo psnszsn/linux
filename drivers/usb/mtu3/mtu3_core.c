@@ -895,6 +895,41 @@ static int mtu3_hw_init(struct mtu3 *mtu)
 	return 0;
 }
 
+/*
+ * Redo the probe-time register setup of the device IP after it lost its
+ * context in system sleep. The caller has reset the whole IP; the memory
+ * (endpoints, QMU rings) is kept.
+ */
+void ssusb_gadget_reinit(struct ssusb_mtk *ssusb)
+{
+	struct mtu3 *mtu = ssusb->u3d;
+	int ret;
+
+	if (!mtu)
+		return;
+
+	mtu3_device_reset(mtu);
+	ret = mtu3_device_enable(mtu);
+	if (ret)
+		dev_err(mtu->dev, "device enable failed %d\n", ret);
+	mtu3_regs_init(mtu);
+	mtu3_ep0_setup(mtu);
+}
+
+/* Put the device controller back in the state it had before the re-init */
+void ssusb_gadget_restore_state(struct ssusb_mtk *ssusb)
+{
+	struct mtu3 *mtu = ssusb->u3d;
+
+	if (!mtu)
+		return;
+
+	if (mtu->is_active)
+		mtu3_start(mtu);
+	else
+		mtu3_stop(mtu);
+}
+
 static void mtu3_hw_exit(struct mtu3 *mtu)
 {
 	mtu3_device_disable(mtu);
