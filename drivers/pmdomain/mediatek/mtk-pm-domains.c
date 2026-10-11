@@ -140,6 +140,53 @@ static bool scpsys_pd_is_on(struct scpsys_domain *pd)
 	return scpsys_domain_is_on(pd);
 }
 
+/* Physically off: no power switch requested nor acknowledged */
+static bool scpsys_data_is_off(struct scpsys *scpsys,
+			       const struct scpsys_domain_data *data)
+{
+	u32 ctl, sta, sta2;
+
+	regmap_read(scpsys->base, data->ctl_offs, &ctl);
+	regmap_read(scpsys->base, data->pwr_sta_offs, &sta);
+	regmap_read(scpsys->base, data->pwr_sta2nd_offs, &sta2);
+
+	return !(ctl & (PWR_ON_BIT | PWR_ON_2ND_BIT)) && !(sta & data->sta_mask) &&
+	       !(sta2 & scpsys_sta2nd_mask(data));
+}
+
+/*
+ * Some domains hold state that the kernel cannot restore, or may only power
+ * off in system sleep or when allowed at runtime, or contain domains that
+ * firmware switches behind the kernel's back.
+ */
+static int scpsys_power_off_allowed(struct scpsys_domain *pd)
+{
+	const struct scpsys_domain_data *data = pd->data;
+	unsigned long children;
+	unsigned int id;
+
+	if (!data)
+		return 0;
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_NO_POWER_OFF))
+		return -EBUSY;
+
+	/* genpd only powers domains off from its noirq phase while prepared */
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_SYSTEM_SLEEP_OFF) && !pd->genpd.prepared_count)
+		return -EBUSY;
+
+	if (data->off_allowed && !READ_ONCE(*data->off_allowed))
+		return -EBUSY;
+
+	children = data->hw_children;
+	for_each_set_bit(id, &children, pd->scpsys->soc_data->num_domains)
+		if (!scpsys_data_is_off(pd->scpsys,
+					&pd->scpsys->soc_data->domains_data[id]))
+			return -EBUSY;
+
+	return 0;
+}
+
 static int scpsys_sec_infra_power_on(bool on)
 {
 	struct arm_smccc_res res;
@@ -480,6 +527,11 @@ err_infra:
 static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
+	int ret;
+
+	ret = scpsys_power_off_allowed(pd);
+	if (ret)
+		return ret;
 
 	return scpsys_hwv_power_off_internal(pd);
 }
@@ -819,6 +871,11 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 static int scpsys_power_off(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
+	int ret;
+
+	ret = scpsys_power_off_allowed(pd);
+	if (ret)
+		return ret;
 
 	return scpsys_power_off_internal(pd);
 }

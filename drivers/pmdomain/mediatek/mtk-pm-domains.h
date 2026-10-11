@@ -19,6 +19,8 @@
 #define MTK_SCPD_INFRA_PWR_CTL		BIT(12)
 #define MTK_SCPD_STAGED_PWR_ACK		BIT(13)
 #define MTK_SCPD_SKIP_IF_ON		BIT(14)
+#define MTK_SCPD_NO_POWER_OFF		BIT(15)
+#define MTK_SCPD_SYSTEM_SLEEP_OFF	BIT(16)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
 					 (_scpd)->data->caps & (_x) :	\
 					 (_scpd)->hwv_data->caps & (_x))
@@ -165,6 +167,10 @@ struct scpsys_hwv_domain_data;
  * @bp_cfg: bus protection configuration for any subsystem
  * @hwv: hardware voter data, for a domain of a direct control power
  *       controller that is switched through a hardware voter instead
+ * @off_allowed: if set, the domain may only power off while it is true
+ * @hw_children: IDs of domains of the same controller that are nested in
+ *               this one in hardware and must be off before it powers off,
+ *               whether the kernel manages them or not
  */
 struct scpsys_domain_data {
 	const char *name;
@@ -175,12 +181,14 @@ struct scpsys_domain_data {
 	u32 sram_pdn_ack_bits;
 	int ext_buck_iso_offs;
 	u32 ext_buck_iso_mask;
-	u16 caps;
+	u32 caps;
 	enum scpsys_rtff_type rtff_type;
 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
 	int pwr_sta_offs;
 	int pwr_sta2nd_offs;
 	const struct scpsys_hwv_domain_data *hwv;
+	const bool *off_allowed;
+	u32 hw_children;
 };
 
 /**
@@ -206,7 +214,7 @@ struct scpsys_hwv_domain_data {
 	u16 clr_sta;
 	u8 setclr_bit;
 	u8 sta_bit;
-	u16 caps;
+	u32 caps;
 };
 
 struct scpsys_soc_data {
