@@ -1122,6 +1122,21 @@ config MFD_MT6360
 	  PMIC part includes 2-channel BUCKs and 2-channel LDOs
 	  LDO part includes 4-channel LDOs
 
+config MFD_MT6363
+	tristate "MediaTek MT6363 SPMI PMIC"
+	depends on SPMI
+	depends on OF
+	select MFD_CORE
+	select REGMAP_SPMI
+	select REGMAP_IRQ
+	help
+	  Say Y here to enable support for the MediaTek MT6363 PMIC, connected
+	  over SPMI. This driver provides the PMIC interrupt controller and
+	  registers the PMIC function devices (power and home keys).
+
+	  This driver can also be built as a module. If so, the module
+	  will be called "mt6363-core".
+
 config MFD_MT6370
 	tristate "MediaTek MT6370 SubPMIC"
 	select MFD_CORE
