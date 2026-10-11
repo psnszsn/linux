@@ -261,9 +261,33 @@
 		interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH 0>;
 	};
 
+	/*
+	 * The GPUEB firmware sets the GPU frequency and voltage on its own;
+	 * the GPU driver only needs one operating point.
+	 */
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-26000000 {
+			opp-hz = /bits/ 64 <26000000>;
+		};
+	};
+
 	psci {
 		compatible = "arm,psci-1.0";
 		method = "smc";
+	};
+
+	/* Outside the soc bus: the secure world reads 64-bit reg cells */
+	disp_iommu: iommu@1e802000 {
+		compatible = "mediatek,mt6878-disp-iommu";
+		reg = <0 0x1e802000 0 0x1000>;
+		interrupts = <GIC_SPI 278 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&spm MT6878_POWER_DOMAIN_MM_INFRA>;
+		#iommu-cells = <1>;
+		/* page table index of this IOMMU in the secure world */
+		table_id = <0>;
+		status = "disabled";
 	};
 
 	/*
@@ -785,6 +809,16 @@
 			#clock-cells = <1>;
 		};
 
+		mipi_tx0: dsi-phy@11e50000 {
+			compatible = "mediatek,mt6878-mipi-tx";
+			reg = <0x11e50000 0x1000>;
+			clocks = <&clk26m>;
+			clock-output-names = "mipi_tx0_pll";
+			#clock-cells = <0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
 		i2c9: i2c@11c24000 {
 			compatible = "mediatek,mt6878-i2c",
 				     "mediatek,mt8188-i2c";
@@ -862,11 +896,116 @@
 			};
 		};
 
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
+			reg = <0x13000000 0x480000>;
+			/* the MediaTek numbering is job < mmu < gpu, in reverse */
+			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&gpufreq 0>;
+			clock-names = "core";
+			operating-points-v2 = <&gpu_opp_table>;
+			power-domains = <&gpufreq>;
+			#cooling-cells = <2>;
+			status = "disabled";
+		};
+
+		gpufreq: power-controller@13c3fd1c {
+			compatible = "mediatek,mt6878-gpufreq";
+			reg = <0x13c3fd1c 0x64>;
+			reg-names = "gpr";
+			mboxes = <&gpueb_mbox 1>;
+			mbox-names = "gpufreq";
+			#clock-cells = <1>;
+			#power-domain-cells = <0>;
+			status = "disabled";
+		};
+
+		gpueb_mbox: mailbox@13c3fd80 {
+			compatible = "mediatek,mt6878-gpueb-mbox";
+			reg = <0x13c3fd80 0x280>,
+			      <0x13c62000 0x7c>;
+			reg-names = "data", "ctl";
+			interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
+			#mbox-cells = <1>;
+			status = "disabled";
+		};
+
 		mmsys0: clock-controller@14000000 {
 			compatible = "mediatek,mt6878-mmsys0", "syscon";
 			reg = <0x14000000 0x1000>;
 			#clock-cells = <1>;
 			status = "disabled";
+		};
+
+		mmsys: syscon@14000000 {
+			compatible = "mediatek,mt6878-mmsys", "syscon";
+			reg = <0x14000000 0x1000>;
+			clocks = <&mmsys0 CLK_MM_DISP_APB_BUS>, <&mmsys0 CLK_MM_26M>;
+			clock-names = "apb", "26m";
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mboxes = <&gce 0 1>;
+			mediatek,gce-client-reg = <&gce 1 0 0x1000>;
+			status = "disabled";
+		};
+
+		disp_mutex0: mutex@14001000 {
+			compatible = "mediatek,mt6878-disp-mutex";
+			reg = <0x14001000 0x1000>;
+			interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys0 CLK_MM_DISP_MUTEX0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mediatek,gce-events = <175>;
+			mediatek,gce-client-reg = <&gce 1 0x1000 0x1000>;
+			status = "disabled";
+		};
+
+		disp_ovl0_2l: ovl@14002000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0x14002000 0x1000>;
+			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys0 CLK_MM_DISP_OVL0_2L>,
+				 <&mmsys0 CLK_MM_SMI_COMMON>;
+			clock-names = "ovl", "larb";
+			iommus = <&disp_iommu 2>, <&disp_iommu 1>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce 1 0x2000 0x1000>;
+			mediatek,larb = <&larb0>;
+			status = "disabled";
+		};
+
+		disp_dsc0: dsc@14019000 {
+			compatible = "mediatek,mt6878-disp-dsc";
+			reg = <0x14019000 0x1000>;
+			interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys0 CLK_MM_DISP_DSC_WRAP0>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			mediatek,gce-client-reg = <&gce 2 0x9000 0x1000>;
+			status = "disabled";
+		};
+
+		disp_dsi0: dsi@1401a000 {
+			compatible = "mediatek,mt6878-dsi";
+			reg = <0x1401a000 0x1000>;
+			interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys0 CLK_MM_DISP_DSI0>,
+				 <&mmsys0 CLK_MM_DSI0>,
+				 <&mipi_tx0>;
+			clock-names = "engine", "digital", "hs";
+			phys = <&mipi_tx0>;
+			phy-names = "dphy";
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/* No driver: the OVL programs the ports of its larb itself */
+		larb0: larb@1401e000 {
+			compatible = "mediatek,mt6878-smi-larb";
+			reg = <0x1401e000 0x1000>;
 		};
 
 		camsys: clock-controller@1a000000 {
@@ -1170,6 +1309,20 @@
 		smi_common10: smi@1e80a000 {
 			compatible = "mediatek,mt6878-smi-sub-common";
 			reg = <0x1e80a000 0x1000>;
+		};
+
+		gce: mailbox@1e980000 {
+			compatible = "mediatek,mt6878-gce";
+			reg = <0x1e980000 0x4000>;
+			interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mminfra_config CLK_MMINFRA_GCE_D>,
+				 <&mminfra_config CLK_MMINFRA_GCE_26M>;
+			clock-names = "gce", "gce-timer";
+			iommus = <&disp_iommu 0x520>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_MM_INFRA>;
+			mediatek,scpsys = <&scpsys>;
+			#mbox-cells = <2>;
+			status = "disabled";
 		};
 
 		mdpsys: clock-controller@1f000000 {
