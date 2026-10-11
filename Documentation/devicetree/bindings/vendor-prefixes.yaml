@@ -664,6 +664,8 @@ patternProperties:
     description: Gira Giersiepen GmbH & Co. KG
   "^glinet,.*":
     description: GL Intelligence, Inc.
+  "^globalmems,.*":
+    description: GlobalMEMS Co., Ltd.
   "^globalscale,.*":
     description: Globalscale Technologies, Inc.
   "^globaltop,.*":
