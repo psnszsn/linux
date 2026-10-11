@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
+#include <linux/iopoll.h>
 #include <linux/mailbox_controller.h>
 #include <linux/of.h>
 #include <linux/pm_runtime.h>
@@ -71,6 +72,21 @@ struct mtk_crtc {
 	/* lock for config_updating to cmd buffer */
 	spinlock_t			config_lock;
 
+	/*
+	 * Command-mode output: the panel only gets a frame when one is
+	 * started, which is done by software on the panel TE.
+	 */
+	struct mtk_ddp_comp		*cmd_comp;
+	/* serialises frame starts against configuration updates */
+	struct mutex			kick_lock;
+	struct work_struct		kick_work;
+	bool				kick_on;
+	/* the configuration of this enable has been applied */
+	bool				frame_ready;
+	/* a configuration update waits for the next TE */
+	bool				dirty;
+	unsigned int			te_count;
+
 	struct mtk_ddp_comp		*ddp_comp[];
 };
 
@@ -92,6 +108,11 @@ static inline struct mtk_crtc_state *to_mtk_crtc_state(struct drm_crtc_state *s)
 {
 	return container_of(s, struct mtk_crtc_state, base);
 }
+
+/* command mode: idle frames go out on every second TE, updates on the next */
+#define MTK_CRTC_TE_IDLE_DIV		2
+/* command mode: a configuration packet normally completes within 100 us */
+#define MTK_CRTC_CMDQ_CMD_TIMEOUT_MS	50
 
 static void mtk_crtc_finish_page_flip(struct mtk_crtc *mtk_crtc)
 {
@@ -561,6 +582,149 @@ static void mtk_crtc_ddp_config(struct drm_crtc *crtc,
 	}
 }
 
+static struct mtk_ddp_comp *mtk_crtc_cmd_mode_comp(struct mtk_crtc *mtk_crtc)
+{
+	unsigned int i;
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+		if (mtk_ddp_comp_is_cmd_mode(mtk_crtc->ddp_comp[i]))
+			return mtk_crtc->ddp_comp[i];
+
+	return NULL;
+}
+
+static bool mtk_crtc_has_cmdq(struct mtk_crtc *mtk_crtc)
+{
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	return mtk_crtc->cmdq_client.chan;
+#else
+	return false;
+#endif
+}
+
+/* Is any engine of the pipeline still working on the previous frame? */
+static bool mtk_crtc_pipe_busy(struct mtk_crtc *mtk_crtc)
+{
+	unsigned int i;
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+		if (mtk_ddp_comp_is_busy(mtk_crtc->ddp_comp[i]))
+			return true;
+
+	return false;
+}
+
+static void mtk_crtc_wait_pipe_idle(struct mtk_crtc *mtk_crtc, unsigned int timeout_us)
+{
+	bool busy;
+
+	readx_poll_timeout(mtk_crtc_pipe_busy, mtk_crtc, busy, !busy, 100, timeout_us);
+}
+
+/* Start one command-mode frame; kick_lock held. */
+static void mtk_crtc_cmd_kick(struct mtk_crtc *mtk_crtc)
+{
+	unsigned int i;
+
+	if (!mtk_crtc->kick_on || !mtk_crtc->frame_ready || mtk_crtc_pipe_busy(mtk_crtc))
+		return;
+
+	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
+		mtk_ddp_comp_frame_prepare(mtk_crtc->ddp_comp[i]);
+
+	WRITE_ONCE(mtk_crtc->dirty, false);
+	mtk_mutex_kick(mtk_crtc->mutex);
+	mtk_ddp_comp_trigger(mtk_crtc->cmd_comp);
+}
+
+static void mtk_crtc_kick_work(struct work_struct *work)
+{
+	struct mtk_crtc *mtk_crtc = container_of(work, struct mtk_crtc, kick_work);
+
+	mutex_lock(&mtk_crtc->kick_lock);
+	mtk_crtc_cmd_kick(mtk_crtc);
+	mutex_unlock(&mtk_crtc->kick_lock);
+}
+
+/* panel TE, called from the output's interrupt handler */
+static void mtk_crtc_te_cb(void *data)
+{
+	struct mtk_crtc *mtk_crtc = data;
+
+	if (READ_ONCE(mtk_crtc->dirty) || !(++mtk_crtc->te_count % MTK_CRTC_TE_IDLE_DIV))
+		queue_work(system_highpri_wq, &mtk_crtc->kick_work);
+}
+
+static void mtk_crtc_start_frames(struct mtk_crtc *mtk_crtc)
+{
+	mtk_crtc->cmd_comp = mtk_crtc_cmd_mode_comp(mtk_crtc);
+	if (!mtk_crtc->cmd_comp)
+		return;
+
+	mtk_crtc->frame_ready = false;
+	mtk_crtc->dirty = false;
+	mtk_crtc->kick_on = true;
+	mtk_ddp_comp_register_vblank_cb(mtk_crtc->cmd_comp, mtk_crtc_te_cb, mtk_crtc);
+}
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ)
+/*
+ * Command mode: no frame runs by itself, so there is no frame done event to
+ * wait for. With no frame in flight and frame starts held off, let the GCE
+ * write the configuration and wait for it; the frame carrying it is started
+ * on the next panel TE.
+ */
+static void mtk_crtc_cmdq_cmd_update(struct mtk_crtc *mtk_crtc)
+{
+	struct cmdq_pkt *cmdq_handle = &mtk_crtc->cmdq_handle;
+	struct mbox_chan *chan = mtk_crtc->cmdq_client.chan;
+	struct drm_crtc *crtc = &mtk_crtc->base;
+	unsigned long flags;
+	long done;
+
+	mutex_lock(&mtk_crtc->kick_lock);
+	mtk_crtc_wait_pipe_idle(mtk_crtc, 50000);
+
+	if (pm_runtime_resume_and_get(chan->mbox->dev) < 0) {
+		spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+		mtk_crtc->config_updating = false;
+		spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+		goto out;
+	}
+
+	mbox_flush(chan, 2000);
+	cmdq_handle->cmd_buf_size = 0;
+	mtk_crtc_ddp_config(crtc, cmdq_handle);
+	cmdq_pkt_eoc(cmdq_handle);
+	dma_sync_single_for_device(chan->mbox->dev, cmdq_handle->pa_base,
+				   cmdq_handle->cmd_buf_size, DMA_TO_DEVICE);
+	mtk_crtc->cmdq_vblank_cnt = 3;
+
+	spin_lock_irqsave(&mtk_crtc->config_lock, flags);
+	mtk_crtc->config_updating = false;
+	spin_unlock_irqrestore(&mtk_crtc->config_lock, flags);
+
+	mbox_send_message(chan, cmdq_handle);
+	mbox_client_txdone(chan, 0);
+
+	done = wait_event_timeout(mtk_crtc->cb_blocking_queue,
+				  mtk_crtc->cmdq_vblank_cnt == 0,
+				  msecs_to_jiffies(MTK_CRTC_CMDQ_CMD_TIMEOUT_MS));
+	if (!done)
+		drm_err(crtc->dev, "mtk_crtc %d CMDQ config update timed out\n",
+			drm_crtc_index(crtc));
+
+	/* no frame before the configuration is in place */
+	if (done) {
+		mtk_crtc->frame_ready = true;
+		if (mtk_crtc->kick_on)
+			WRITE_ONCE(mtk_crtc->dirty, true);
+	}
+out:
+	mutex_unlock(&mtk_crtc->kick_lock);
+}
+#endif
+
 static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 {
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
@@ -607,6 +771,11 @@ static void mtk_crtc_update_config(struct mtk_crtc *mtk_crtc, bool needs_vblank)
 		mtk_mutex_release(mtk_crtc->mutex);
 	}
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
+	if (mtk_crtc->cmdq_client.chan && mtk_crtc->cmd_comp) {
+		mtk_crtc_cmdq_cmd_update(mtk_crtc);
+		goto update_config_out;
+	}
+
 	if (mtk_crtc->cmdq_client.chan) {
 		mbox_flush(mtk_crtc->cmdq_client.chan, 2000);
 		cmdq_handle->cmd_buf_size = 0;
@@ -806,6 +975,47 @@ static void mtk_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	drm_crtc_vblank_on(crtc);
 	mtk_crtc->enabled = true;
+	mtk_crtc_start_frames(mtk_crtc);
+}
+
+/**
+ * mtk_crtc_stop_frames - stop the frames of a command-mode output
+ * @crtc: the CRTC
+ *
+ * Stops starting frames, turns the planes off and waits until the last frame
+ * has been sent. This has to run before the output and the panel are
+ * disabled; the CRTC itself is disabled afterwards.
+ */
+void mtk_crtc_stop_frames(struct drm_crtc *crtc)
+{
+	struct mtk_crtc *mtk_crtc = to_mtk_crtc(crtc);
+	unsigned int i;
+
+	if (!mtk_crtc->cmd_comp)
+		return;
+
+	mutex_lock(&mtk_crtc->kick_lock);
+	mtk_crtc->kick_on = false;
+	mutex_unlock(&mtk_crtc->kick_lock);
+	mtk_ddp_comp_unregister_vblank_cb(mtk_crtc->cmd_comp);
+	cancel_work_sync(&mtk_crtc->kick_work);
+
+	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+		struct mtk_plane_state *plane_state;
+
+		plane_state = to_mtk_plane_state(mtk_crtc->planes[i].state);
+		plane_state->pending.enable = false;
+		plane_state->pending.config = true;
+	}
+	mtk_crtc->pending_planes = true;
+	mtk_crtc_update_config(mtk_crtc, false);
+
+	mutex_lock(&mtk_crtc->kick_lock);
+	mtk_crtc_wait_pipe_idle(mtk_crtc, 50000);
+	mtk_crtc->frame_ready = false;
+	mutex_unlock(&mtk_crtc->kick_lock);
+
+	mtk_crtc->cmd_comp = NULL;
 }
 
 static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
@@ -819,6 +1029,12 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	drm_dbg_driver(dev, "%s %d\n", __func__, crtc->base.id);
 	if (!mtk_crtc->enabled)
 		return;
+
+	/* a command-mode output gets no frame and no vblank once stopped */
+	if (mtk_crtc_cmd_mode_comp(mtk_crtc)) {
+		mtk_crtc_stop_frames(crtc);
+		goto planes_disabled;
+	}
 
 	/* Set all pending plane state to disabled */
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {
@@ -842,6 +1058,7 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	/* Wait for planes to be disabled */
 	drm_crtc_wait_one_vblank(crtc);
 
+planes_disabled:
 	drm_crtc_vblank_off(crtc);
 	mtk_crtc_ddp_hw_fini(mtk_crtc);
 	mtk_ddp_comp_power_off(comp);
@@ -1090,8 +1307,10 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 				has_ctm = true;
 		}
 
-		mtk_ddp_comp_register_vblank_cb(comp, mtk_crtc_ddp_irq,
-						&mtk_crtc->base);
+		/* the vblank of a command-mode output comes from the OVL */
+		if (!mtk_ddp_comp_is_cmd_mode(comp))
+			mtk_ddp_comp_register_vblank_cb(comp, mtk_crtc_ddp_irq,
+							&mtk_crtc->base);
 	}
 
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++)
@@ -1123,6 +1342,8 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		drm_mode_crtc_set_gamma_size(&mtk_crtc->base, gamma_lut_size);
 	drm_crtc_enable_color_mgmt(&mtk_crtc->base, 0, has_ctm, gamma_lut_size);
 	mutex_init(&mtk_crtc->hw_lock);
+	mutex_init(&mtk_crtc->kick_lock);
+	INIT_WORK(&mtk_crtc->kick_work, mtk_crtc_kick_work);
 	spin_lock_init(&mtk_crtc->config_lock);
 
 #if IS_REACHABLE(CONFIG_MTK_CMDQ)
@@ -1165,6 +1386,13 @@ int mtk_crtc_create(struct drm_device *drm_dev, const unsigned int *path,
 		init_waitqueue_head(&mtk_crtc->cb_blocking_queue);
 	}
 #endif
+
+	/* command-mode frames are only started after a completed CMDQ update */
+	if (mtk_crtc_cmd_mode_comp(mtk_crtc) && !mtk_crtc_has_cmdq(mtk_crtc)) {
+		dev_err(dev, "mtk_crtc %d: command-mode output without a CMDQ channel\n",
+			drm_crtc_index(&mtk_crtc->base));
+		return -ENODEV;
+	}
 
 	if (conn_routes) {
 		for (i = 0; i < num_conn_routes; i++) {
