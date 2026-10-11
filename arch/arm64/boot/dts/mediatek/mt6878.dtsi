@@ -1059,6 +1059,24 @@
 			status = "disabled";
 		};
 
+		/*
+		 * The boot loader finds this node by name and reserves the
+		 * memory the Wi-Fi DMA can reach, sized by the emi properties,
+		 * as its memory-region.
+		 */
+		wifi: wifi@18024000 {
+			compatible = "mediatek,mt6878-wifi";
+			reg = <0x18024000 0x4000>,
+			      <0x18400000 0x200000>;
+			interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,consys = <&consys>;
+			emi-size = <0x1400000>;
+			emi-alignment = <0x1000000>;
+			emi-max-addr = <0xc0000000>;
+			status = "disabled";
+		};
+
 		camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6878-camsys-main", "syscon";
 			reg = <0x1a000000 0x1000>;
