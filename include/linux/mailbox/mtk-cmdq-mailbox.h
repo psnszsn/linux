@@ -7,9 +7,12 @@
 #ifndef __MTK_CMDQ_MAILBOX_H__
 #define __MTK_CMDQ_MAILBOX_H__
 
+#include <linux/errno.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+
+struct mbox_chan;
 
 #define CMDQ_INST_SIZE			8 /* instruction is 64-bit */
 #define CMDQ_SUBSYS_SHIFT		16
@@ -107,5 +110,21 @@ void cmdq_get_mbox_priv(struct mbox_chan *chan, struct cmdq_mbox_priv *priv);
  * Return: the shift bits of physical address
  */
 u8 cmdq_get_shift_pa(struct mbox_chan *chan);
+
+#if IS_REACHABLE(CONFIG_MTK_CMDQ_MBOX)
+bool cmdq_mbox_has_disp_va(struct mbox_chan *chan);
+int cmdq_mbox_disp_va_prepare(struct mbox_chan *chan, u16 *start_event, u16 *end_event);
+#else
+static inline bool cmdq_mbox_has_disp_va(struct mbox_chan *chan)
+{
+	return false;
+}
+
+static inline int cmdq_mbox_disp_va_prepare(struct mbox_chan *chan, u16 *start_event,
+					    u16 *end_event)
+{
+	return -EOPNOTSUPP;
+}
+#endif
 
 #endif /* __MTK_CMDQ_MAILBOX_H__ */

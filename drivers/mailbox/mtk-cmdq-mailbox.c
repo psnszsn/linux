@@ -82,6 +82,7 @@
 
 /* GCE service of the MediaTek TF-A */
 #define MTK_SIP_CMDQ_CONTROL		MTK_SIP_SMC_CMD(0x518)
+#define CMDQ_SMC_ENABLE_DISP_VA			1
 #define CMDQ_SMC_PREBUILT_ENABLE		3
 #define CMDQ_SMC_MMUEN_SET_DEVAPC_DISABLE	7
 
@@ -139,6 +140,9 @@ struct gce_plat {
 	u8 num_default_tokens;
 	/* power_up_init: SPM register of the GCE SRAM sleep control */
 	u16 spm_gce_sram;
+	/* events of the TF-A display-VA handshake; 0: no handshake */
+	u16 disp_va_start;
+	u16 disp_va_end;
 };
 
 static inline u32 cmdq_convert_gce_addr(dma_addr_t addr, const struct gce_plat *pdata)
@@ -331,6 +335,62 @@ static int cmdq_power_up(struct cmdq *cmdq)
 	WRITE_ONCE(cmdq->powered, true);
 	return 0;
 }
+
+/**
+ * cmdq_mbox_has_disp_va() - does the SoC need the TF-A display-VA handshake
+ * @chan: a channel of the GCE
+ *
+ * Return: true if the display SMI larb ports can only be switched to IOMMU
+ * translation with cmdq_mbox_disp_va_prepare().
+ */
+bool cmdq_mbox_has_disp_va(struct mbox_chan *chan)
+{
+	struct cmdq *cmdq = container_of(chan->mbox, struct cmdq, mbox);
+
+	return cmdq->pdata->disp_va_end;
+}
+EXPORT_SYMBOL_GPL(cmdq_mbox_has_disp_va);
+
+/**
+ * cmdq_mbox_disp_va_prepare() - start the TF-A display-VA handshake
+ * @chan: a channel of the GCE; the caller holds a runtime PM reference of
+ *        the GCE until the packet it builds next has been executed
+ * @start_event: set this event in that packet ...
+ * @end_event: ... then wait for (and clear) this one
+ *
+ * Only TF-A can switch the display SMI larb ports to IOMMU translation. It
+ * does so from a packet on its own GCE thread, which waits for
+ * @start_event, switches the ports and then sets @end_event. This asks TF-A
+ * to start that packet (MTK_SIP_CMDQ_CONTROL request 1). TF-A only starts
+ * it while the display is powered, and it reports success either way, so
+ * the caller has to wait for @end_event with a timeout.
+ *
+ * Return: 0 on success, -EOPNOTSUPP if the SoC has no such handshake, or
+ * another negative error code.
+ */
+int cmdq_mbox_disp_va_prepare(struct mbox_chan *chan, u16 *start_event, u16 *end_event)
+{
+	struct cmdq *cmdq = container_of(chan->mbox, struct cmdq, mbox);
+	const struct gce_plat *pdata = cmdq->pdata;
+	int ret;
+
+	if (!pdata->disp_va_end)
+		return -EOPNOTSUPP;
+
+	/* TF-A accesses the GCE. */
+	if (!READ_ONCE(cmdq->powered))
+		return -ENODEV;
+
+	ret = cmdq_sip_control(cmdq, CMDQ_SMC_ENABLE_DISP_VA);
+	if (ret)
+		return ret;
+
+	*start_event = pdata->disp_va_start;
+	*end_event = pdata->disp_va_end;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(cmdq_mbox_disp_va_prepare);
 
 static int cmdq_thread_suspend(struct cmdq *cmdq, struct cmdq_thread *thread)
 {
@@ -1058,6 +1118,8 @@ static const struct gce_plat gce_plat_mt6878 = {
 	.default_tokens = gce_mt6878_default_tokens,
 	.num_default_tokens = ARRAY_SIZE(gce_mt6878_default_tokens),
 	.spm_gce_sram = 0xf14,
+	.disp_va_start = 692,	/* DISP_VA_START */
+	.disp_va_end = 693,	/* DISP_VA_END */
 };
 
 static const struct gce_plat gce_plat_mt8173 = {
