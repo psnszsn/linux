@@ -66,6 +66,19 @@ config SND_SOC_MT6797_MT6351
 	  Select Y if you have such device.
 	  If unsure select "N".
 
+config SND_SOC_MT6878
+	tristate "ASoC support for MediaTek MT6878 chip"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on COMMON_CLK
+	select SND_SOC_MEDIATEK
+	select MFD_SYSCON
+	help
+	  This adds the ASoC platform driver for the MediaTek MT6878 audio
+	  front end: DL0/DL1 playback and UL0 capture memory interfaces and
+	  the ETDM/I2S OUT4 back end used for the speaker amplifier.
+	  Select Y if you have such device.
+	  If unsure select "N".
+
 config SND_SOC_MT7986
 	tristate "ASoC support for Mediatek MT7986 chip"
 	depends on ARCH_MEDIATEK
