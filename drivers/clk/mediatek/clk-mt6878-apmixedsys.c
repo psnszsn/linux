@@ -18,6 +18,7 @@
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/soc/mediatek/mt6878-apmixedsys.h>
+#include <linux/suspend.h>
 
 #include "clk-mtk.h"
 #include "clk-pll.h"
@@ -202,9 +203,12 @@ struct mt6878_hwv_pll {
 	u32 rst_mask;
 	/* Our votes are kept on unprepare unless explicitly released. */
 	bool release_ok;
+	/* Our votes were released by the last unprepare. */
+	bool released;
 };
 
 static struct mt6878_hwv_pll *mt6878_mmpll;
+static struct mt6878_hwv_pll *mt6878_univpll;
 
 static struct mt6878_hwv_pll *to_hwv_pll(struct clk_hw *hw)
 {
@@ -253,6 +257,13 @@ static int mt6878_hwv_pll_prepare(struct clk_hw *hw)
 	struct mt6878_hwv_pll *p = to_hwv_pll(hw);
 	int ret;
 
+	/* A new UNIVPLL user after its s2idle release aborts that sleep. */
+	if (READ_ONCE(p->released)) {
+		WRITE_ONCE(p->released, false);
+		if (p == mt6878_univpll)
+			pm_system_wakeup();
+	}
+
 	ret = mt6878_hwv_pll_vote(p, false, true);
 	if (ret)
 		goto err;
@@ -285,7 +296,9 @@ static void mt6878_hwv_pll_unprepare(struct clk_hw *hw)
 	ret = mt6878_hwv_pll_vote(p, true, false);
 	if (!ret)
 		ret = mt6878_hwv_pll_vote(p, false, false);
-	if (ret)
+	if (!ret)
+		WRITE_ONCE(p->released, true);
+	else
 		pr_err("%s: hardware voter release timeout: %d\n",
 		       clk_hw_get_name(hw), ret);
 }
@@ -336,6 +349,8 @@ static struct clk_hw *mt6878_hwv_pll_register(struct device *dev,
 
 	if (data->id == CLK_APMIXED_MMPLL)
 		mt6878_mmpll = p;
+	else if (data->id == CLK_APMIXED_UNIVPLL)
+		mt6878_univpll = p;
 
 	return hw;
 }
@@ -400,6 +415,86 @@ static int mt6878_ufspll_init(struct clk_hw *hw)
 	return 0;
 }
 
+/*
+ * UNIVPLL feeds most peripheral clocks. Hold it from probe; in s2idle the
+ * low-power driver releases our votes once every other user is gone, so
+ * that the PLL can stop in deep sleep.
+ */
+static DEFINE_MUTEX(mt6878_univpll_lock);
+static struct clk *mt6878_univpll_hold;
+static bool mt6878_univpll_held;
+
+int mt6878_univpll_sleep_release(void)
+{
+	struct mt6878_hwv_pll *p = mt6878_univpll;
+	int ret = 0;
+
+	mutex_lock(&mt6878_univpll_lock);
+	if (!mt6878_univpll_held) {
+		ret = -ENODEV;
+		goto out;
+	}
+
+	WRITE_ONCE(p->released, false);
+	WRITE_ONCE(p->release_ok, true);
+	clk_unprepare(mt6878_univpll_hold);
+	WRITE_ONCE(p->release_ok, false);
+
+	if (READ_ONCE(p->released)) {
+		mt6878_univpll_held = false;
+	} else {
+		/* Still in use, or the release failed: keep the hold. */
+		ret = clk_prepare(mt6878_univpll_hold);
+		mt6878_univpll_held = !ret;
+		if (!ret)
+			ret = -EBUSY;
+	}
+out:
+	mutex_unlock(&mt6878_univpll_lock);
+
+	return ret;
+}
+
+int mt6878_univpll_sleep_restore(void)
+{
+	int ret = 0;
+
+	mutex_lock(&mt6878_univpll_lock);
+	if (!mt6878_univpll_hold) {
+		ret = -ENODEV;
+	} else if (!mt6878_univpll_held) {
+		WRITE_ONCE(mt6878_univpll->released, false);
+		ret = clk_prepare(mt6878_univpll_hold);
+		mt6878_univpll_held = !ret;
+	}
+	mutex_unlock(&mt6878_univpll_lock);
+
+	return ret;
+}
+
+static int mt6878_univpll_init(struct clk_hw *hw)
+{
+	struct clk *clk;
+	int ret;
+
+	clk = clk_hw_get_clk(hw, "univpll-hold");
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+
+	ret = clk_prepare(clk);
+	if (ret) {
+		clk_put(clk);
+		return ret;
+	}
+
+	mutex_lock(&mt6878_univpll_lock);
+	mt6878_univpll_hold = clk;
+	mt6878_univpll_held = true;
+	mutex_unlock(&mt6878_univpll_lock);
+
+	return 0;
+}
+
 static int clk_mt6878_apmixed_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -456,6 +551,10 @@ static int clk_mt6878_apmixed_probe(struct platform_device *pdev)
 	r = mt6878_ufspll_init(clk_data->hws[CLK_APMIXED_UFSPLL]);
 	if (r)
 		return dev_err_probe(dev, r, "failed to hold UFSPLL\n");
+
+	r = mt6878_univpll_init(clk_data->hws[CLK_APMIXED_UNIVPLL]);
+	if (r)
+		return dev_err_probe(dev, r, "failed to hold UNIVPLL\n");
 
 	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
 	if (r)
