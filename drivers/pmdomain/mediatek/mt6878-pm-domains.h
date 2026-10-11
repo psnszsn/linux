@@ -120,7 +120,7 @@ static const struct scpsys_hwv_domain_data mt6878_hwv_mm_infra = {
 };
 
 static enum scpsys_bus_prot_block scpsys_bus_prot_blocks_mt6878[] = {
-	BUS_PROT_BLOCK_INFRA, BUS_PROT_BLOCK_VLP,
+	BUS_PROT_BLOCK_INFRA, BUS_PROT_BLOCK_VLP, BUS_PROT_BLOCK_NEMI,
 };
 
 static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
