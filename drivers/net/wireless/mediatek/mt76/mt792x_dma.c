@@ -8,13 +8,22 @@
 #include "dma.h"
 #include "trace.h"
 
+/*
+ * The interrupt enable register is written the way mt76_set_irq_mask() does
+ * it, as a plain MMIO offset that skips the bus address translation.
+ */
+static void mt792x_irq_disable(struct mt792x_dev *dev)
+{
+	dev->bus_ops->wr(&dev->mt76, dev->irq_map->host_irq_enable, 0);
+}
+
 irqreturn_t mt792x_irq_handler(int irq, void *dev_instance)
 {
 	struct mt792x_dev *dev = dev_instance;
 
 	if (test_bit(MT76_REMOVED, &dev->mt76.phy.state))
 		return IRQ_NONE;
-	mt76_wr(dev, dev->irq_map->host_irq_enable, 0);
+	mt792x_irq_disable(dev);
 
 	if (!test_bit(MT76_STATE_INITIALIZED, &dev->mphy.state))
 		return IRQ_NONE;
@@ -31,7 +40,7 @@ void mt792x_irq_tasklet(unsigned long data)
 	const struct mt792x_irq_map *irq_map = dev->irq_map;
 	u32 intr, mask = 0;
 
-	mt76_wr(dev, irq_map->host_irq_enable, 0);
+	mt792x_irq_disable(dev);
 
 	intr = mt76_rr(dev, MT_WFDMA0_HOST_INT_STA);
 	intr &= dev->mt76.mmio.irqmask;
