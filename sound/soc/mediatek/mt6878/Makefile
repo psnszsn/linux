@@ -8,3 +8,6 @@ snd-soc-mt6878-afe-y := \
 	mt6878-dai-etdm.o
 
 obj-$(CONFIG_SND_SOC_MT6878) += snd-soc-mt6878-afe.o
+
+# machine driver
+obj-$(CONFIG_SND_SOC_MT6878_MACH) += mt6878-mach.o
