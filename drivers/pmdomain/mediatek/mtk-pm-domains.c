@@ -9,6 +9,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
+#include <linux/moduleparam.h>
 #include <linux/of.h>
 #include <linux/of_clk.h>
 #include <linux/platform_device.h>
@@ -20,6 +21,7 @@
 
 #include "mt6735-pm-domains.h"
 #include "mt6795-pm-domains.h"
+#include "mt6878-pm-domains.h"
 #include "mt6893-pm-domains.h"
 #include "mt8167-pm-domains.h"
 #include "mt8173-pm-domains.h"
@@ -31,6 +33,26 @@
 #include "mt8195-pm-domains.h"
 #include "mt8196-pm-domains.h"
 #include "mt8365-pm-domains.h"
+
+/*
+ * Runtime power off of the MT6878 camera and video coprocessor domains is
+ * only enabled by user space once the board's sleep configuration is in place.
+ */
+bool mt6878_csi_rx_off;
+module_param_named(t2e_csi_rx_off, mt6878_csi_rx_off, bool, 0644);
+MODULE_PARM_DESC(t2e_csi_rx_off, "Allow MT6878 CSI_RX to power off");
+
+bool mt6878_cam_main_off;
+module_param_named(t2e_cam_main_off, mt6878_cam_main_off, bool, 0644);
+MODULE_PARM_DESC(t2e_cam_main_off, "Allow MT6878 CAM_MAIN to power off");
+
+bool mt6878_cam_vcore_off;
+module_param_named(t2e_cam_vcore_off, mt6878_cam_vcore_off, bool, 0644);
+MODULE_PARM_DESC(t2e_cam_vcore_off, "Allow MT6878 CAM_VCORE to power off");
+
+bool mt6878_mm_proc_off;
+module_param_named(t2e_mm_proc_off, mt6878_mm_proc_off, bool, 0644);
+MODULE_PARM_DESC(t2e_mm_proc_off, "Allow MT6878 MM_PROC (parked VCP) to power off");
 
 #define MTK_POLL_DELAY_US		10
 #define MTK_POLL_TIMEOUT		USEC_PER_SEC
@@ -1397,6 +1419,10 @@ static const struct of_device_id scpsys_of_match[] = {
 	{
 		.compatible = "mediatek,mt6795-power-controller",
 		.data = &mt6795_scpsys_data,
+	},
+	{
+		.compatible = "mediatek,mt6878-power-controller",
+		.data = &mt6878_scpsys_data,
 	},
 	{
 		.compatible = "mediatek,mt6893-power-controller",
