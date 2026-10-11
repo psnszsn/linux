@@ -18,6 +18,19 @@ config MTK_SOC_THERMAL
 	  This driver configures thermal controllers to collect
 	  temperature via AUXADC interface.
 
+config MTK_LVTS_MT6878
+	tristate "MediaTek MT6878 LVTS thermal sensors (read-only)"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	help
+	  Enable this option to read the temperature of the MediaTek MT6878
+	  LVTS sensors. The boot firmware initialises the LVTS controllers;
+	  the driver only reads the measurements and takes the calibration
+	  from the copy of the eFuses passed by the bootloader.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called lvts_mt6878.
+
 config MTK_LVTS_THERMAL
         tristate "LVTS Thermal Driver for MediaTek SoCs"
         depends on HAS_IOMEM
