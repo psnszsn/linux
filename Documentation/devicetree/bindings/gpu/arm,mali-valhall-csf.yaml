@@ -18,6 +18,7 @@ properties:
     oneOf:
       - items:
           - enum:
+              - mediatek,mt6878-mali
               - mediatek,mt8196-mali
               - nxp,imx95-mali            # G310
               - rockchip,rk3588-mali
@@ -146,6 +147,25 @@ allOf:
         - nvmem-cells
         - nvmem-cell-names
         - power-domains
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-mali
+    then:
+      properties:
+        mali-supply: false
+        sram-supply: false
+        nvmem-cells: false
+        nvmem-cell-names: false
+        power-domains:
+          maxItems: 1
+        power-domain-names: false
+        clocks:
+          maxItems: 1
+      required:
+        - operating-points-v2
+        - power-domains
 
 examples:
   - |
@@ -193,6 +213,19 @@ examples:
         interrupt-names = "job", "mmu", "gpu";
         nvmem-cells = <&shader_present>;
         nvmem-cell-names = "shader-present";
+        power-domains = <&gpufreq>;
+    };
+  - |
+    gpu@13000000 {
+        compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
+        reg = <0x13000000 0x480000>;
+        clocks = <&gpufreq 0>;
+        clock-names = "core";
+        interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+                     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+                     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+        interrupt-names = "job", "mmu", "gpu";
+        operating-points-v2 = <&gpu_opp_table>;
         power-domains = <&gpufreq>;
     };
 
