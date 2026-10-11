@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/sony,imx766.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sony IMX766 Image Sensor
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  The Sony IMX766 is a 50 megapixel (8192x6144) quad-Bayer image sensor with a
+  MIPI CSI-2 output on up to 3 C-PHY trios or 4 D-PHY lanes, controlled over
+  I2C.
+
+allOf:
+  - $ref: /schemas/media/video-interface-devices.yaml#
+
+properties:
+  compatible:
+    const: sony,imx766
+
+  reg:
+    maxItems: 1
+
+  clocks:
+    description: External clock (EXCK), 24 MHz.
+    maxItems: 1
+
+  avdd-supply:
+    description: Analog voltage supply.
+
+  dovdd-supply:
+    description: Digital I/O voltage supply.
+
+  dvdd-supply:
+    description: Digital core voltage supply.
+
+  reset-gpios:
+    description: XCLR reset line.
+    maxItems: 1
+
+  powerdown-gpios:
+    description: Second power-down / reset line of the camera module.
+    maxItems: 1
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    additionalProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            const: 1 # MIPI CSI-2 C-PHY
+          data-lanes:
+            items:
+              - const: 1
+              - const: 2
+              - const: 3
+          link-frequencies: true
+
+        required:
+          - bus-type
+          - data-lanes
+          - link-frequencies
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - avdd-supply
+  - dovdd-supply
+  - dvdd-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        camera@1a {
+            compatible = "sony,imx766";
+            reg = <0x1a>;
+            clocks = <&topckgen 9>;
+            avdd-supply = <&cam_main_avdd>;
+            dovdd-supply = <&cam_dovdd>;
+            dvdd-supply = <&cam_main_dvdd>;
+            reset-gpios = <&pio 26 GPIO_ACTIVE_LOW>;
+            powerdown-gpios = <&pio 28 GPIO_ACTIVE_LOW>;
+            orientation = <1>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&seninf_csi2_in>;
+                    bus-type = <1>;
+                    data-lanes = <1 2 3>;
+                    link-frequencies = /bits/ 64 <337000000>;
+                };
+            };
+        };
+    };
+...
