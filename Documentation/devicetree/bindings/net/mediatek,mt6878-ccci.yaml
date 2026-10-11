@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/mediatek,mt6878-ccci.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 CCCI modem
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The modem of the MediaTek MT6878 SoC is a processor in its own power
+  domain. The AP talks to it through the cross core communication interface
+  (CCCI): the CCIF mailboxes and their SRAM signal the modem and carry its
+  boot handshake, ring buffers in shared memory carry the control, AT, file
+  system and RPC channels, and the DPMAIF engine moves the IP packets.
+
+  The boot loader, signed vendor firmware, loads and authenticates the
+  modem firmware, reserves the memory shared with the modem and describes
+  both in a list of tags. The modem node does not describe that memory: the
+  interfaces below belong to the boot loader, which fills them in at boot,
+  and the driver only reads them.
+
+  - The location of the tags is in the "ccci,modem_info_v2" property that
+    the boot loader adds to the /mddriver node, which it finds by path.
+  - The boot loader rewrites the reserved-memory node, so a phandle to the
+    reservations would not survive: the reservations of the tags, of the
+    non-cacheable and of the cacheable shared memory are found by their
+    "mediatek,ccci_tag_mem", "mediatek,ap_md_nc_smem" and
+    "mediatek,ap_md_c_smem" compatibles. All must be no-map; the driver
+    only uses memory the tags place inside them.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-ccci
+
+  reg:
+    items:
+      - description: CCIF0 AP side, with the handshake SRAM
+      - description: CCIF0 modem side
+      - description: CCIF4 AP side, towards the Wi-Fi coexistence
+      - description: CCIF4 modem side
+      - description: CCIF5 AP side, towards the Bluetooth coexistence
+      - description: CCIF5 modem side
+      - description: DPMAIF always-on registers
+      - description: DPMAIF registers
+
+  reg-names:
+    items:
+      - const: ccif-ap
+      - const: ccif-md
+      - const: ccif4-ap
+      - const: ccif4-md
+      - const: ccif5-ap
+      - const: ccif5-md
+      - const: dpmaif-ao
+      - const: dpmaif-pd
+
+  interrupts:
+    items:
+      - description: CCIF0 channels raised by the modem, first interrupt
+      - description: CCIF0 channels raised by the modem, second interrupt
+      - description: modem watchdog
+      - description: DPMAIF
+
+  interrupt-names:
+    items:
+      - const: ccif0
+      - const: ccif1
+      - const: wdt
+      - const: dpmaif
+
+  clocks:
+    items:
+      - description: CCIF0 AP side
+      - description: CCIF0 modem side
+      - description: CCIF1 AP side
+      - description: CCIF1 modem side
+      - description: CCIF4 modem side
+      - description: CCIF5 modem side
+      - description: DPMAIF main clock
+      - description: DPMAIF bus clock
+      - description: DPMAIF 26 MHz clock
+
+  clock-names:
+    items:
+      - const: ccif-ap
+      - const: ccif-md
+      - const: ccif1-ap
+      - const: ccif1-md
+      - const: ccif4-md
+      - const: ccif5-md
+      - const: dpmaif
+      - const: dpmaif-bus
+      - const: dpmaif-26m
+
+  power-domains:
+    maxItems: 1
+
+  vmodem-supply:
+    description: Modem core supply.
+
+  vsram-supply:
+    description: Modem SRAM supply.
+
+  vdigrf-supply:
+    description: Digital RF supply.
+
+  mediatek,boot-voltage-microvolt:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      Board boot voltages, restored before each modem power-on. Modem firmware
+      controls these supplies while running and can leave them below the boot
+      requirements after shutdown.
+    items:
+      - description: VMODEM boot voltage.
+        minimum: 1
+        maximum: 2147483647
+      - description: VSRAM_MODEM boot voltage.
+        minimum: 1
+        maximum: 2147483647
+      - description: VDIGRF boot voltage.
+        minimum: 1
+        maximum: 2147483647
+
+  mediatek,infracfg-ao:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      INFRACFG_AO block, with the CCIF4/5 power controls and the DPMAIF
+      wakeup and bus controls.
+
+  mediatek,infracfg:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: INFRACFG block, with the CCIF and DPMAIF software resets.
+
+  io-channels:
+    maxItems: 1
+    description:
+      ADC channel of the board identification divider, reported to the modem.
+
+  io-channel-names:
+    const: md
+
+  firmware-name:
+    maxItems: 1
+    description:
+      DRDI image of the board, from which the modem selects its RF
+      calibration.
+
+  band-detect-gpios:
+    maxItems: 2
+    description:
+      Band support detection straps, read by the modem through the AP and
+      known to it by their SoC pin numbers.
+
+  mediatek,sim-pins:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    maxItems: 2
+    items:
+      items:
+        - description: hot plug detection pin
+        - description: SIM clock pin
+        - description: SIM reset pin
+        - description: SIM data pin
+    description:
+      SoC pin numbers of the SIM slots, which the modem drives itself.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - clocks
+  - clock-names
+  - power-domains
+  - vmodem-supply
+  - vsram-supply
+  - vdigrf-supply
+  - mediatek,boot-voltage-microvolt
+  - mediatek,infracfg-ao
+  - mediatek,infracfg
+  - io-channels
+  - io-channel-names
+  - firmware-name
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/iio/adc/mediatek,mt6363-auxadc.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/power/mediatek,mt6878-power.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        modem@10209000 {
+            compatible = "mediatek,mt6878-ccci";
+            reg = <0 0x10209000 0 0x1000>, <0 0x1020a000 0 0x1000>,
+                  <0 0x1024c000 0 0x1000>, <0 0x1024d000 0 0x1000>,
+                  <0 0x1025c000 0 0x1000>, <0 0x1025d000 0 0x1000>,
+                  <0 0x10014000 0 0x1000>, <0 0x1022d000 0 0x1000>;
+            reg-names = "ccif-ap", "ccif-md", "ccif4-ap", "ccif4-md",
+                        "ccif5-ap", "ccif5-md", "dpmaif-ao", "dpmaif-pd";
+            interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,
+                         <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH 0>,
+                         <GIC_SPI 491 IRQ_TYPE_LEVEL_HIGH 0>,
+                         <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>;
+            interrupt-names = "ccif0", "ccif1", "wdt", "dpmaif";
+            clocks = <&infracfg_ao CLK_IFRAO_CCIF_AP>,
+                     <&infracfg_ao CLK_IFRAO_CCIF_MD>,
+                     <&infracfg_ao CLK_IFRAO_CCIF1_AP>,
+                     <&infracfg_ao CLK_IFRAO_CCIF1_MD>,
+                     <&infracfg_ao CLK_IFRAO_CCIF4_MD>,
+                     <&infracfg_ao CLK_IFRAO_CCIF5_MD>,
+                     <&infracfg_ao CLK_IFRAO_DPMAIF_MAIN>,
+                     <&infracfg_ao CLK_IFRAO_CLDMA_BCLK>,
+                     <&infracfg_ao CLK_IFRAO_RG_MMW_DPMAIF26M>;
+            clock-names = "ccif-ap", "ccif-md", "ccif1-ap", "ccif1-md",
+                          "ccif4-md", "ccif5-md", "dpmaif", "dpmaif-bus",
+                          "dpmaif-26m";
+            power-domains = <&spm MT6878_POWER_DOMAIN_MD>;
+            vmodem-supply = <&vmodem>;
+            vsram-supply = <&vsram_modem>;
+            vdigrf-supply = <&vdigrf>;
+            mediatek,boot-voltage-microvolt = <800000 800000 700000>;
+            mediatek,infracfg-ao = <&infracfg_ao>;
+            mediatek,infracfg = <&infracfg>;
+            io-channels = <&pmic_adc MT6363_AUXADC_VIN1_OPEN>;
+            io-channel-names = "md";
+            firmware-name = "mediatek/mt6878/md1drdi.bin";
+            band-detect-gpios = <&pio 186 GPIO_ACTIVE_HIGH>,
+                                <&pio 187 GPIO_ACTIVE_HIGH>;
+            mediatek,sim-pins = <46 83 84 85>, <47 86 87 88>;
+        };
+    };
