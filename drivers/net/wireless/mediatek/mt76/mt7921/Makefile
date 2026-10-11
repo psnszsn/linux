@@ -4,9 +4,12 @@ obj-$(CONFIG_MT7921_COMMON) += mt7921-common.o
 obj-$(CONFIG_MT7921E) += mt7921e.o
 obj-$(CONFIG_MT7921S) += mt7921s.o
 obj-$(CONFIG_MT7921U) += mt7921u.o
+obj-$(CONFIG_MT7921A) += mt7921a.o
 
-mt7921-common-y := mac.o mcu.o mcu_legacy.o regd.o main.o init.o debugfs.o
+mt7921-common-y := mac.o mcu.o regd.o main.o init.o debugfs.o
 mt7921-common-$(CONFIG_NL80211_TESTMODE) += testmode.o
+mt7921-common-$(subst m,y,$(CONFIG_MT7921A)) += mcu_legacy.o
 mt7921e-y := pci.o pci_mac.o pci_mcu.o
 mt7921s-y := sdio.o sdio_mac.o sdio_mcu.o
 mt7921u-y := usb.o
+mt7921a-y := soc.o soc_mcu.o

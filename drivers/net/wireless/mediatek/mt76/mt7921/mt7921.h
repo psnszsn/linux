@@ -202,11 +202,12 @@ extern const struct ieee80211_ops mt7921_ops;
 /*
  * The Wi-Fi firmware of the MT6878 connectivity subsystem predates the unified
  * commands: it takes legacy commands, some of them in older formats, and lacks
- * a few extended commands. Only what is implemented for it is sent.
+ * a few extended commands. Only what is implemented for it is sent. Its
+ * commands (mcu_legacy.c) are only built for the MT6878 bus driver.
  */
 static inline bool mt7921_legacy_mcu(struct mt792x_dev *dev)
 {
-	return dev->legacy_mcu;
+	return IS_ENABLED(CONFIG_MT7921A) && dev->legacy_mcu;
 }
 
 u32 mt7921_reg_map(struct mt792x_dev *dev, u32 addr);

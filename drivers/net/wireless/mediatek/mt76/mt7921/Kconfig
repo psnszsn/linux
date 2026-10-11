@@ -25,6 +25,18 @@ config MT7921S
 
 	  To compile this driver as a module, choose M here.
 
+config MT7921A
+	tristate "MediaTek MT6878 connectivity subsystem Wi-Fi support"
+	select MT7921_COMMON
+	depends on MAC80211
+	depends on MTK_CONSYS
+	help
+	  This adds support for the Wi-Fi function of the connectivity
+	  subsystem of the MediaTek MT6878 SoC, an MT7921 family 802.11ax
+	  2x2:2SS core on the AXI bus.
+
+	  To compile this driver as a module, choose M here.
+
 config MT7921U
 	tristate "MediaTek MT7921U (USB) support"
 	select MT792x_USB
