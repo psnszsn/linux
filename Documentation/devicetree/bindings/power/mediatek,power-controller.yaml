@@ -193,7 +193,6 @@ allOf:
         compatible:
           contains:
             enum:
-              - mediatek,mt6878-power-controller
               - mediatek,mt8183-power-controller
               - mediatek,mt8196-power-controller
     then:
@@ -207,6 +206,7 @@ allOf:
         compatible:
           contains:
             enum:
+              - mediatek,mt6878-power-controller
               - mediatek,mt8365-power-controller
     then:
       properties:
