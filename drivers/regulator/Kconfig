@@ -984,6 +984,16 @@ config REGULATOR_MT6363
 	  This driver supports the control of different power rails of device
 	  through regulator interface.
 
+config REGULATOR_MT6369
+	tristate "MediaTek MT6369 SPMI PMIC regulator driver"
+	depends on SPMI
+	select REGMAP_SPMI
+	help
+	  Say Y here to enable support for the regulators found in the
+	  MediaTek MT6369 SPMI PMIC (the second PMIC of MT6878 boards):
+	  the VBUCK1 and VPA bucks and the LDOs.
+	  The driver also instantiates the audio codec of the PMIC.
+
 config REGULATOR_MT6370
 	tristate "MT6370 SubPMIC Regulator"
 	depends on MFD_MT6370
