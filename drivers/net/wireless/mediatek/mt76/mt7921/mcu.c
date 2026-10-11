@@ -623,6 +623,14 @@ out:
 	return ret;
 }
 
+int mt7921_mcu_set_channel_domain(struct mt792x_phy *phy)
+{
+	if (mt7921_legacy_mcu(phy->dev))
+		return mt7921_mcu_legacy_set_channel_domain(phy);
+
+	return mt76_connac_mcu_set_channel_domain(phy->mt76);
+}
+
 int mt7921_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
 {
 	struct {

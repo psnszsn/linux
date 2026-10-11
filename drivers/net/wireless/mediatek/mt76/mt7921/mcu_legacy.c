@@ -233,3 +233,131 @@ int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,
 
 	return err;
 }
+
+/*
+ * The channel domain is a list of channel ranges: one with all usable
+ * channels, and one with the channels to scan passively. A range has
+ * equally spaced channels, so a channel left out starts a new range.
+ */
+#define MT7921_LEGACY_SUBBANDS		7
+
+struct mt7921_legacy_subband {
+	u8 reg_class;
+	u8 band;
+	u8 channel_span;
+	u8 first_channel;
+	u8 channels_num;
+	u8 rsv[3];
+} __packed;
+
+struct mt7921_legacy_domain_req {
+	__le16 country;
+	__le16 passive;
+	struct mt7921_legacy_subband subband[MT7921_LEGACY_SUBBANDS];
+	u8 bw_2g;
+	u8 bw_5g;
+	u8 rsv[2];
+} __packed;
+
+static const struct {
+	u8 reg_class;
+	enum nl80211_band band;
+	u8 span;
+	u8 first;
+	u8 last;
+} mt7921_legacy_subbands[] = {
+	{  81, NL80211_BAND_2GHZ, 1,   1,  13 },
+	{  82, NL80211_BAND_2GHZ, 1,  14,  14 },
+	{ 115, NL80211_BAND_5GHZ, 4,  36,  48 },
+	{ 118, NL80211_BAND_5GHZ, 4,  52,  64 },
+	{ 121, NL80211_BAND_5GHZ, 4, 100, 144 },
+	{ 125, NL80211_BAND_5GHZ, 4, 149, 177 },
+	{ 131, NL80211_BAND_6GHZ, 4,   1, 233 },
+};
+
+static bool mt7921_legacy_chan_usable(struct ieee80211_channel *chan,
+				      bool passive)
+{
+	if (chan->flags & IEEE80211_CHAN_DISABLED)
+		return false;
+
+	return !passive ||
+	       chan->flags & (IEEE80211_CHAN_NO_IR | IEEE80211_CHAN_RADAR);
+}
+
+static void
+mt7921_legacy_fill_domain(struct wiphy *wiphy,
+			  struct mt7921_legacy_domain_req *req, bool passive)
+{
+	int i, j, n = 0;
+
+	for (i = 0; i < ARRAY_SIZE(mt7921_legacy_subbands); i++) {
+		int first = mt7921_legacy_subbands[i].first;
+		int last = mt7921_legacy_subbands[i].last;
+		int span = mt7921_legacy_subbands[i].span;
+		struct ieee80211_supported_band *sband;
+		struct mt7921_legacy_subband *sub = NULL;
+
+		sband = wiphy->bands[mt7921_legacy_subbands[i].band];
+		if (!sband)
+			continue;
+
+		/* a range for each run of usable channels */
+		for (j = 0; j < sband->n_channels; j++) {
+			struct ieee80211_channel *chan = &sband->channels[j];
+			int ch = chan->hw_value;
+
+			if (ch < first || ch > last)
+				continue;
+
+			if (!mt7921_legacy_chan_usable(chan, passive)) {
+				sub = NULL;
+				continue;
+			}
+
+			if (sub &&
+			    ch == sub->first_channel + sub->channels_num * span) {
+				sub->channels_num++;
+				continue;
+			}
+
+			if (n == MT7921_LEGACY_SUBBANDS) {
+				wiphy_warn(wiphy,
+					   "channel domain full, channels from %d left out\n",
+					   ch);
+				return;
+			}
+
+			sub = &req->subband[n++];
+			sub->reg_class = mt7921_legacy_subbands[i].reg_class;
+			sub->band = mt7921_legacy_band(sband->band);
+			sub->channel_span = span;
+			sub->first_channel = ch;
+			sub->channels_num = 1;
+		}
+	}
+}
+
+int mt7921_mcu_legacy_set_channel_domain(struct mt792x_phy *phy)
+{
+	struct mt76_dev *dev = phy->mt76->dev;
+	struct wiphy *wiphy = phy->mt76->hw->wiphy;
+	struct mt7921_legacy_domain_req req = {};
+	int err;
+
+	BUILD_BUG_ON(sizeof(req) != 64);
+
+	/* the passive channels first, they are kept apart */
+	req.passive = cpu_to_le16(1);
+	mt7921_legacy_fill_domain(wiphy, &req, true);
+	err = mt76_mcu_send_msg(dev, MCU_CE_CMD(SET_CHAN_DOMAIN), &req,
+				sizeof(req), false);
+	if (err)
+		return err;
+
+	memset(&req, 0, sizeof(req));
+	mt7921_legacy_fill_domain(wiphy, &req, false);
+
+	return mt76_mcu_send_msg(dev, MCU_CE_CMD(SET_CHAN_DOMAIN), &req,
+				 sizeof(req), false);
+}

@@ -237,8 +237,11 @@ int mt7921_register_device(struct mt792x_dev *dev)
 
 	hw->wiphy->reg_notifier = mt7921_regd_notifier;
 	/* scheduled scans are not implemented for the legacy firmware */
-	if (mt7921_legacy_mcu(dev))
+	if (mt7921_legacy_mcu(dev)) {
 		hw->wiphy->max_sched_scan_reqs = 0;
+		/* the firmware scans all channels of its domain in one go */
+		hw->wiphy->flags &= ~WIPHY_FLAG_SPLIT_SCAN_6GHZ;
+	}
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |
 			IEEE80211_HT_CAP_MAX_AMSDU;

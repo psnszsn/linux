@@ -236,7 +236,7 @@ int __mt7921_start(struct mt792x_phy *phy)
 			return err;
 	}
 
-	err = mt76_connac_mcu_set_channel_domain(mphy);
+	err = mt7921_mcu_set_channel_domain(phy);
 	if (err)
 		return err;
 

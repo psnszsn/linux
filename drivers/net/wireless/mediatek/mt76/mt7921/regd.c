@@ -90,7 +90,7 @@ int __mt7921_mcu_regd_update(struct mt792x_dev *dev, u8 *alpha2,
 
 	mt7921_regd_channel_update(wiphy, dev);
 
-	ret = mt76_connac_mcu_set_channel_domain(hw->priv);
+	ret = mt7921_mcu_set_channel_domain(&dev->phy);
 	if (ret < 0)
 		return ret;
 
