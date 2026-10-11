@@ -19,6 +19,7 @@ properties:
     oneOf:
       - enum:
           - mediatek,mt6779-gce
+          - mediatek,mt6878-gce
           - mediatek,mt8173-gce
           - mediatek,mt8183-gce
           - mediatek,mt8186-gce
@@ -43,15 +44,29 @@ properties:
     maxItems: 1
 
   clocks:
+    minItems: 1
     items:
       - description: Global Command Engine clock
+      - description: GCE timer clock
 
   clock-names:
+    minItems: 1
     items:
       - const: gce
+      - const: gce-timer
 
   iommus:
     maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  mediatek,scpsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      Phandle to the SPM (scpsys) syscon. The GCE SRAM is put to sleep
+      together with its power domain and has to be woken up through the SPM
+      before the GCE is used again after system sleep.
 
 required:
   - compatible
@@ -59,6 +74,26 @@ required:
   - reg
   - interrupts
   - clocks
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-gce
+    then:
+      required:
+        - clock-names
+        - power-domains
+        - mediatek,scpsys
+    else:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names:
+          maxItems: 1
+        power-domains: false
+        mediatek,scpsys: false
 
 additionalProperties: false
 
@@ -79,5 +114,26 @@ examples:
             #mbox-cells = <2>;
             clocks = <&infracfg CLK_INFRA_GCE>;
             clock-names = "gce";
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        mailbox@1e980000 {
+            compatible = "mediatek,mt6878-gce";
+            reg = <0 0x1e980000 0 0x4000>;
+            interrupts = <GIC_SPI 290 IRQ_TYPE_LEVEL_HIGH>;
+            #mbox-cells = <2>;
+            clocks = <&mminfra_config 0>, <&mminfra_config 2>;
+            clock-names = "gce", "gce-timer";
+            iommus = <&disp_iommu 0x520>;
+            power-domains = <&spm 0>;
+            mediatek,scpsys = <&scpsys>;
         };
     };
