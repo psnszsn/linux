@@ -22,6 +22,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - mediatek,mt6878-disp-ovl-2l
           - mediatek,mt8183-disp-ovl-2l
           - mediatek,mt8192-disp-ovl-2l
       - items:
@@ -41,12 +42,25 @@ properties:
       Documentation/devicetree/bindings/power/power-domain.yaml for details.
 
   clocks:
+    minItems: 1
     items:
       - description: OVL-2L Clock
+      - description: Clock of the SMI local arbiter the OVL-2L fetches through
+
+  clock-names:
+    items:
+      - const: ovl
+      - const: larb
 
   iommus:
     minItems: 1
     maxItems: 2
+
+  mediatek,larb:
+    description:
+      SMI local arbiter (larb) the OVL-2L fetches through. On SoCs without a
+      larb driver the OVL-2L programs its own larb ports.
+    $ref: /schemas/types.yaml#/definitions/phandle
 
   mediatek,gce-client-reg:
     description: The register of client driver can be configured by gce with
@@ -86,6 +100,26 @@ required:
   - clocks
   - iommus
 
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-disp-ovl-2l
+    then:
+      properties:
+        clocks:
+          minItems: 2
+      required:
+        - clock-names
+        - mediatek,larb
+    else:
+      properties:
+        clocks:
+          maxItems: 1
+        clock-names: false
+        mediatek,larb: false
+
 additionalProperties: false
 
 examples:
@@ -108,5 +142,25 @@ examples:
             clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
             iommus = <&iommu M4U_PORT_DISP_2L_OVL0_LARB0>;
             mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0x9000 0x1000>;
+        };
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        ovl@14002000 {
+            compatible = "mediatek,mt6878-disp-ovl-2l";
+            reg = <0 0x14002000 0 0x1000>;
+            interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+            power-domains = <&spm 8>;
+            clocks = <&mmsys0 0>, <&mmsys0 31>;
+            clock-names = "ovl", "larb";
+            iommus = <&disp_iommu 2>, <&disp_iommu 1>;
+            mediatek,gce-client-reg = <&gce 1 0x2000 0x1000>;
+            mediatek,larb = <&larb0>;
         };
     };
