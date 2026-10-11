@@ -847,6 +847,10 @@ static void mtk_iommu_iotlb_sync(struct iommu_domain *domain,
 	struct mtk_iommu_domain *dom = to_mtk_domain(domain);
 	size_t length = gather->end - gather->start + 1;
 
+	/* Nothing was unmapped. */
+	if (gather->start > gather->end)
+		return;
+
 	mtk_iommu_tlb_flush_range_sync(gather->start, length, dom->bank);
 }
 
