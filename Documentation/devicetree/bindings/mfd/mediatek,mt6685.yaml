@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6685.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6685 clock buffer and RTC PMIC
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The MT6685 is an SPMI PMIC found next to MediaTek MT6878 SoCs. It holds
+  the 26 MHz crystal oscillator with its clock buffers (DCXO) and the
+  real-time clock with alarm. The RTC registers sit at offset 0x580 of the
+  PMIC register space.
+
+  Its interrupts reach the SoC through the SPMI controller, which provides
+  one interrupt per SPMI slave.
+
+properties:
+  compatible:
+    const: mediatek,mt6685
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description:
+      PMIC interrupt from the SPMI controller, used for the RTC alarm.
+
+  wakeup-source: true
+
+  rtc:
+    type: object
+    additionalProperties: false
+    description: Real-time clock block.
+
+    properties:
+      compatible:
+        const: mediatek,mt6685-rtc
+
+    required:
+      - compatible
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi: spmi {
+        interrupt-controller;
+        #interrupt-cells = <1>;
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@9 {
+            compatible = "mediatek,mt6685";
+            reg = <0x9 SPMI_USID>;
+            interrupt-parent = <&spmi>;
+            interrupts = <9>;
+            wakeup-source;
+
+            rtc {
+                compatible = "mediatek,mt6685-rtc";
+            };
+        };
+    };
