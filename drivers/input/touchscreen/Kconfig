@@ -370,6 +370,18 @@ config TOUCHSCREEN_EXC3000
 	  To compile this driver as a module, choose M here: the
 	  module will be called exc3000.
 
+config TOUCHSCREEN_FOCALTECH_SPI
+	tristate "FocalTech SPI touchscreen controllers"
+	depends on SPI
+	help
+	  Say Y here to enable support for FocalTech FT3xxx/FT8xxx
+	  touchscreen controllers connected over SPI.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called focaltech-spi.
+
 config TOUCHSCREEN_FUJITSU
 	tristate "Fujitsu serial touchscreen"
 	select SERIO
