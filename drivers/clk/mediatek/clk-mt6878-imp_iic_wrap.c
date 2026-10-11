@@ -63,8 +63,7 @@ static const struct mtk_gate imp_ess_clks[] = {
 			"i2c_ck"/* parent */, 1),
 	GATE_IMP_ESS(CLK_IMP_ES_S_I3C12_W1S, "imp_es_s_i3c12_w1s",
 			"i2c_ck"/* parent */, 2),
-	GATE_IMP_ESS(CLK_IMP_ES_S_SEC_EN_W1S, "imp_es_s_sec_w1s",
-			"i2c_ck"/* parent */, 3),
+	/* SEC_EN is DEVAPC protected: reading its status stalls the bus */
 };
 
 static const struct mtk_clk_desc imp_iic_wrap_ess_desc = {
@@ -92,8 +91,7 @@ static const struct mtk_gate imp_es_clks[] = {
 			"i2c_ck"/* parent */, 3),
 	GATE_IMP_ES(CLK_IMP_E_S_I3C9_W1S, "imp_e_s_i3c9_w1s",
 			"i2c_ck"/* parent */, 4),
-	GATE_IMP_ES(CLK_IMP_E_S_SEC_EN_W1S, "imp_e_s_sec_w1s",
-			"i2c_ck"/* parent */, 5),
+	/* SEC_EN is DEVAPC protected: reading its status stalls the bus */
 };
 
 static const struct mtk_clk_desc imp_iic_wrap_es_desc = {
@@ -125,8 +123,7 @@ static const struct mtk_gate imp_w_s_clks[] = {
 			"i2c_ck"/* parent */, 2),
 	GATE_IMP_WS(CLK_IMP_W_S_I3C8_W1S, "imp_w_s_i3c8_w1s",
 			"i2c_ck"/* parent */, 3),
-	GATE_IMP_WS(CLK_IMP_W_S_SEC_EN_W1S, "imp_w_s_sec_w1s",
-			"i2c_ck"/* parent */, 4),
+	/* SEC_EN is DEVAPC protected: reading its status stalls the bus */
 };
 
 static const struct mtk_clk_desc imp_iic_wrap_ws_desc = {
