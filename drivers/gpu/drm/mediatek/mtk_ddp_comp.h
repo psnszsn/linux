@@ -18,6 +18,7 @@ struct device;
 struct device_node;
 struct drm_crtc;
 struct drm_device;
+struct drm_dsc_config;
 struct mtk_plane_state;
 struct drm_crtc_state;
 
@@ -90,6 +91,16 @@ struct mtk_ddp_comp_funcs {
 	void (*remove)(struct device *dev, struct mtk_mutex *mutex);
 	unsigned int (*encoder_index)(struct device *dev);
 	enum drm_mode_status (*mode_valid)(struct device *dev, const struct drm_display_mode *mode);
+	/* DSC: the output supplies the stream configuration, the encoder uses it */
+	const struct drm_dsc_config *(*get_dsc_config)(struct device *dev);
+	void (*dsc_set)(struct device *dev, const struct drm_dsc_config *dsc);
+	/* command-mode outputs: every frame is started by software */
+	bool (*is_cmd_mode)(struct device *dev);
+	void (*trigger)(struct device *dev);
+	bool (*is_busy)(struct device *dev);
+	void (*frame_prepare)(struct device *dev);
+	/* add the writes routing the engine's SMI larb ports through the IOMMU */
+	void (*iommu_enable)(struct device *dev, struct cmdq_pkt *cmdq_pkt);
 };
 
 struct mtk_ddp_comp {
@@ -339,6 +350,54 @@ static inline bool mtk_ddp_comp_disconnect(struct mtk_ddp_comp *comp, struct dev
 		return true;
 	}
 	return false;
+}
+
+static inline const struct drm_dsc_config *
+mtk_ddp_comp_get_dsc_config(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->get_dsc_config)
+		return comp->funcs->get_dsc_config(comp->dev);
+	return NULL;
+}
+
+static inline void mtk_ddp_comp_dsc_set(struct mtk_ddp_comp *comp,
+					const struct drm_dsc_config *dsc)
+{
+	if (comp->funcs && comp->funcs->dsc_set)
+		comp->funcs->dsc_set(comp->dev, dsc);
+}
+
+static inline bool mtk_ddp_comp_is_cmd_mode(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->is_cmd_mode)
+		return comp->funcs->is_cmd_mode(comp->dev);
+	return false;
+}
+
+static inline void mtk_ddp_comp_trigger(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->trigger)
+		comp->funcs->trigger(comp->dev);
+}
+
+static inline bool mtk_ddp_comp_is_busy(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->is_busy)
+		return comp->funcs->is_busy(comp->dev);
+	return false;
+}
+
+static inline void mtk_ddp_comp_frame_prepare(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->frame_prepare)
+		comp->funcs->frame_prepare(comp->dev);
+}
+
+static inline void mtk_ddp_comp_iommu_enable(struct mtk_ddp_comp *comp,
+					     struct cmdq_pkt *cmdq_pkt)
+{
+	if (comp->funcs && comp->funcs->iommu_enable)
+		comp->funcs->iommu_enable(comp->dev, cmdq_pkt);
 }
 
 static inline void mtk_ddp_comp_encoder_index_set(struct mtk_ddp_comp *comp)
