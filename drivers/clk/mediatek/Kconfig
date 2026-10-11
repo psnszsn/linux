@@ -382,6 +382,14 @@ config COMMON_CLK_MT6878
 	help
 	  This driver supports MediaTek MT6878 basic clocks.
 
+config COMMON_CLK_MT6878_INFRACFG
+	tristate "Clock driver for MediaTek MT6878 infracfg_ao"
+	depends on COMMON_CLK_MT6878
+	help
+	  This driver supports the MediaTek MT6878 infracfg_ao clock gates
+	  used by the modem interface: the CCIF channels, CLDMA and the
+	  DPMAIF packet DMA.
+
 config COMMON_CLK_MT7622
 	tristate "Clock driver for MediaTek MT7622"
 	depends on ARCH_MEDIATEK || COMPILE_TEST
