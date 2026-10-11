@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6375.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6375 charger and USB Type-C PMIC
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The MT6375 is a companion PMIC of MediaTek smartphone SoCs. It integrates a
+  single cell switching battery charger with an OTG boost output, a USB
+  Type-C port controller with Power Delivery (TCPCI compliant), a fuel gauge
+  and an ADC.
+
+  The chip answers on six I2C addresses (0x1a, 0x34, 0x3f, 0x4a, 0x4e and
+  0x64); the node describes it at its PMU address 0x34. The event registers
+  of all blocks are combined into one interrupt line and the device is an
+  interrupt controller for its sub-devices. The interrupt specifier is the
+  event number (event register index * 8 + bit).
+
+properties:
+  compatible:
+    const: mediatek,mt6375
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 1
+
+  wakeup-source: true
+
+  charger:
+    type: object
+    additionalProperties: false
+    description:
+      Battery charger block. Only its OTG boost output is described.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-chg
+
+      usb-otg-vbus-regulator:
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+        description:
+          OTG boost output supplying VBUS when the port is a power source.
+
+    required:
+      - compatible
+
+  tcpc:
+    type: object
+    additionalProperties: false
+    description:
+      USB Type-C port controller with Power Delivery.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-tcpc
+
+      interrupts:
+        maxItems: 1
+
+      interrupt-names:
+        const: pd_evt
+
+      vbus-otg-supply:
+        description:
+          Regulator sourcing VBUS in source role, normally the OTG boost
+          output of the charger. Not named vbus-supply because the
+          regulator core searches the child nodes of an I2C controller for
+          the controller's own "vbus" supply, which would make the I2C bus
+          depend on a regulator behind it.
+
+      connector:
+        type: object
+        $ref: /schemas/connector/usb-connector.yaml#
+        unevaluatedProperties: false
+
+    required:
+      - compatible
+      - interrupts
+      - connector
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/usb/pd.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        pmic@34 {
+            compatible = "mediatek,mt6375";
+            reg = <0x34>;
+            interrupts-extended = <&pio 15 IRQ_TYPE_LEVEL_LOW>;
+            interrupt-controller;
+            #interrupt-cells = <1>;
+            wakeup-source;
+
+            charger {
+                compatible = "mediatek,mt6375-chg";
+
+                otg_vbus: usb-otg-vbus-regulator {
+                    regulator-name = "usb-otg-vbus";
+                    regulator-min-microvolt = <4850000>;
+                    regulator-max-microvolt = <5500000>;
+                    regulator-min-microamp = <500000>;
+                    regulator-max-microamp = <2400000>;
+                };
+            };
+
+            tcpc {
+                compatible = "mediatek,mt6375-tcpc";
+                interrupts = <120>;
+                interrupt-names = "pd_evt";
+                vbus-otg-supply = <&otg_vbus>;
+
+                connector {
+                    compatible = "usb-c-connector";
+                    label = "USB-C";
+                    power-role = "dual";
+                    data-role = "dual";
+                    try-power-role = "sink";
+                    source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE |
+                                             PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+                    sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_DUAL_ROLE |
+                                           PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+                    op-sink-microwatt = <10000000>;
+                };
+            };
+        };
+    };
