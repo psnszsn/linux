@@ -119,6 +119,17 @@ config DPS310
 	  This driver can also be built as a module.  If so, the module will be
 	  called dps310.
 
+config GMP102
+	tristate "GlobalMEMS GMP102 pressure and temperature sensor"
+	depends on I2C
+	select REGMAP_I2C
+	help
+	  Say yes here to build support for the GlobalMEMS GMP102 digital
+	  barometric pressure and temperature sensor on I2C.
+
+	  This driver can also be built as a module.  If so, the module will be
+	  called gmp102.
+
 config HID_SENSOR_PRESS
 	depends on HID_SENSOR_HUB
 	select IIO_BUFFER
