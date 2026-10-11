@@ -53,23 +53,30 @@ struct matrix_keypad {
  * columns. In that case it is configured here to be input, otherwise it is
  * driven with the inactive value.
  */
-static void __activate_col(struct matrix_keypad *keypad, int col, bool on)
+static int __activate_col(struct matrix_keypad *keypad, int col, bool on)
 {
-	if (on) {
-		gpiod_direction_output(keypad->col_gpios[col], 1);
-	} else {
-		gpiod_set_value_cansleep(keypad->col_gpios[col], 0);
-		if (!keypad->drive_inactive_cols)
-			gpiod_direction_input(keypad->col_gpios[col]);
-	}
+	int ret;
+
+	if (on)
+		return gpiod_direction_output(keypad->col_gpios[col], 1);
+
+	ret = gpiod_set_value_cansleep(keypad->col_gpios[col], 0);
+	if (!ret && !keypad->drive_inactive_cols)
+		ret = gpiod_direction_input(keypad->col_gpios[col]);
+	return ret;
 }
 
-static void activate_col(struct matrix_keypad *keypad, int col, bool on)
+/*
+ * Returns the column switch error: rows read after a failed switch do not
+ * belong to this column and must not be reported.
+ */
+static int activate_col(struct matrix_keypad *keypad, int col, bool on)
 {
-	__activate_col(keypad, col, on);
+	int ret = __activate_col(keypad, col, on);
 
-	if (on && keypad->col_scan_delay_us)
+	if (!ret && on && keypad->col_scan_delay_us)
 		fsleep(keypad->col_scan_delay_us);
+	return ret;
 }
 
 static void activate_all_cols(struct matrix_keypad *keypad, bool on)
@@ -81,11 +88,6 @@ static void activate_all_cols(struct matrix_keypad *keypad, bool on)
 
 	if (on && keypad->all_cols_on_delay_us)
 		fsleep(keypad->all_cols_on_delay_us);
-}
-
-static bool row_asserted(struct matrix_keypad *keypad, int row)
-{
-	return gpiod_get_value_cansleep(keypad->row_gpios[row]);
 }
 
 static void enable_row_irqs(struct matrix_keypad *keypad)
@@ -104,14 +106,24 @@ static void disable_row_irqs(struct matrix_keypad *keypad)
 		disable_irq_nosync(keypad->row_irqs[i]);
 }
 
-static uint32_t read_row_state(struct matrix_keypad *keypad)
+/*
+ * Read all rows into *state. A failed read (e.g. a bus error on a GPIO
+ * expander) is returned as an error rather than taken for an asserted row,
+ * which would report a phantom key press.
+ */
+static int read_row_state(struct matrix_keypad *keypad, u32 *state)
 {
-	int row;
-	u32 row_state = 0;
+	int row, val;
 
-	for (row = 0; row < keypad->num_row_gpios; row++)
-		row_state |= row_asserted(keypad, row) ? BIT(row) : 0;
-	return row_state;
+	*state = 0;
+	for (row = 0; row < keypad->num_row_gpios; row++) {
+		val = gpiod_get_value_cansleep(keypad->row_gpios[row]);
+		if (val < 0)
+			return val;
+		if (val)
+			*state |= BIT(row);
+	}
+	return 0;
 }
 
 /*
@@ -124,11 +136,11 @@ static void matrix_keypad_scan(struct work_struct *work)
 	struct input_dev *input_dev = keypad->input_dev;
 	const unsigned short *keycodes = input_dev->keycode;
 	uint32_t new_state[MATRIX_MAX_COLS];
-	int row, col, code;
-	u32 init_row_state, new_row_state;
+	int row, col, code, err;
+	u32 init_row_state = 0, new_row_state = 0;
 
 	/* read initial row state to detect changes between scan */
-	init_row_state = read_row_state(keypad);
+	err = read_row_state(keypad, &init_row_state);
 
 	/* de-activate all columns for scanning */
 	activate_all_cols(keypad, false);
@@ -139,13 +151,34 @@ static void matrix_keypad_scan(struct work_struct *work)
 		gpiod_direction_input(keypad->row_gpios[row]);
 
 	/* assert each column and read the row status out */
-	for (col = 0; col < keypad->num_col_gpios; col++) {
+	for (col = 0; !err && col < keypad->num_col_gpios; col++) {
+		int off_err;
 
-		activate_col(keypad, col, true);
+		err = activate_col(keypad, col, true);
+		if (!err)
+			err = read_row_state(keypad, &new_state[col]);
 
-		new_state[col] = read_row_state(keypad);
+		off_err = activate_col(keypad, col, false);
+		if (!err)
+			err = off_err;
+	}
 
-		activate_col(keypad, col, false);
+	/* a failed read: report nothing, keep the old state, scan again */
+	if (err) {
+		dev_warn_ratelimited(input_dev->dev.parent,
+				     "scan I/O failed (%d), rescanning\n", err);
+		activate_all_cols(keypad, true);
+		guard(spinlock_irq)(&keypad->lock);
+		if (!keypad->stopped) {
+			/* the row IRQs stay disabled until a scan succeeds */
+			schedule_delayed_work(&keypad->work,
+					      msecs_to_jiffies(keypad->debounce_ms));
+			return;
+		}
+		/* stopping: leave IRQs enabled for matrix_keypad_stop() */
+		keypad->scan_pending = false;
+		enable_row_irqs(keypad);
+		return;
 	}
 
 	for (col = 0; col < keypad->num_col_gpios; col++) {
@@ -179,8 +212,8 @@ static void matrix_keypad_scan(struct work_struct *work)
 	}
 
 	/* read new row state and detect if value has changed */
-	new_row_state = read_row_state(keypad);
-	if (init_row_state != new_row_state) {
+	err = read_row_state(keypad, &new_row_state);
+	if (err || init_row_state != new_row_state) {
 		guard(spinlock_irq)(&keypad->lock);
 		if (unlikely(keypad->scan_pending || keypad->stopped))
 			return;
