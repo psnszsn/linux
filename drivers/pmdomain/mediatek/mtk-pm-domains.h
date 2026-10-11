@@ -153,6 +153,16 @@ enum scpsys_mtcmos_type {
 struct scpsys_hwv_domain_data;
 
 /**
+ * struct scpsys_smi_context - SMI common registers to keep across power off
+ * @regs: register offsets
+ * @num_regs: number of registers
+ */
+struct scpsys_smi_context {
+	const u16 *regs;
+	u8 num_regs;
+};
+
+/**
  * struct scpsys_domain_data - scp domain data for power on/off flow
  * @name: The name of the power domain.
  * @sta_mask: The mask for power on/off status bit.
@@ -171,6 +181,10 @@ struct scpsys_hwv_domain_data;
  * @hw_children: IDs of domains of the same controller that are nested in
  *               this one in hardware and must be off before it powers off,
  *               whether the kernel manages them or not
+ * @smi_ctx: SMI common blocks inside the domain, in the order of the
+ *           mediatek,smi phandles, whose configuration is saved before power
+ *           off and restored after power on
+ * @num_smi_ctx: number of SMI common blocks
  */
 struct scpsys_domain_data {
 	const char *name;
@@ -189,6 +203,8 @@ struct scpsys_domain_data {
 	const struct scpsys_hwv_domain_data *hwv;
 	const bool *off_allowed;
 	u32 hw_children;
+	const struct scpsys_smi_context *smi_ctx;
+	u8 num_smi_ctx;
 };
 
 /**

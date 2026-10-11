@@ -68,6 +68,9 @@ struct scpsys_domain {
 	int num_subsys_clks;
 	struct clk_bulk_data *subsys_clks;
 	struct regulator *supply;
+	struct regmap **smi;
+	u32 *smi_saved;
+	bool smi_saved_valid;
 };
 
 struct scpsys {
@@ -185,6 +188,67 @@ static int scpsys_power_off_allowed(struct scpsys_domain *pd)
 			return -EBUSY;
 
 	return 0;
+}
+
+static void scpsys_smi_ctx_save(struct scpsys_domain *pd)
+{
+	const struct scpsys_domain_data *data = pd->data;
+	u32 *val = pd->smi_saved;
+	unsigned int i, j;
+
+	if (!data || !data->num_smi_ctx)
+		return;
+
+	for (i = 0; i < data->num_smi_ctx; i++)
+		for (j = 0; j < data->smi_ctx[i].num_regs; j++)
+			regmap_read(pd->smi[i], data->smi_ctx[i].regs[j], val++);
+
+	pd->smi_saved_valid = true;
+}
+
+static void scpsys_smi_ctx_restore(struct scpsys_domain *pd)
+{
+	const struct scpsys_domain_data *data = pd->data;
+	u32 *val = pd->smi_saved;
+	unsigned int i, j;
+
+	if (!pd->smi_saved_valid)
+		return;
+
+	for (i = 0; i < data->num_smi_ctx; i++)
+		for (j = 0; j < data->smi_ctx[i].num_regs; j++)
+			regmap_write(pd->smi[i], data->smi_ctx[i].regs[j], *val++);
+}
+
+static int scpsys_smi_ctx_init(struct scpsys_domain *pd, struct device_node *node)
+{
+	const struct scpsys_domain_data *data = pd->data;
+	struct device *dev = pd->scpsys->dev;
+	unsigned int i, words = 0;
+
+	pd->smi = devm_kcalloc(dev, data->num_smi_ctx, sizeof(*pd->smi), GFP_KERNEL);
+	if (!pd->smi)
+		return -ENOMEM;
+
+	for (i = 0; i < data->num_smi_ctx; i++) {
+		struct device_node *np = of_parse_phandle(node, "mediatek,smi", i);
+
+		if (!np)
+			return dev_err_probe(dev, -EINVAL, "%pOF: missing SMI %u\n",
+					     node, i);
+
+		pd->smi[i] = device_node_to_regmap(np);
+		of_node_put(np);
+		if (IS_ERR(pd->smi[i]))
+			return dev_err_probe(dev, PTR_ERR(pd->smi[i]),
+					     "%pOF: no SMI %u regmap\n", node, i);
+
+		words += data->smi_ctx[i].num_regs;
+	}
+
+	pd->smi_saved = devm_kcalloc(dev, words, sizeof(*pd->smi_saved), GFP_KERNEL);
+
+	return pd->smi_saved ? 0 : -ENOMEM;
 }
 
 static int scpsys_sec_infra_power_on(bool on)
@@ -438,6 +502,8 @@ static int scpsys_hwv_power_on(struct generic_pm_domain *genpd)
 	/* It's done! Disable the HWV low power subsystem clocks */
 	clk_bulk_disable_unprepare(pd->num_subsys_clks, pd->subsys_clks);
 
+	scpsys_smi_ctx_restore(pd);
+
 	if (MTK_SCPD_CAPS(pd, MTK_SCPD_INFRA_PWR_CTL))
 		scpsys_sec_infra_power_on(false);
 
@@ -532,6 +598,8 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 	ret = scpsys_power_off_allowed(pd);
 	if (ret)
 		return ret;
+
+	scpsys_smi_ctx_save(pd);
 
 	return scpsys_hwv_power_off_internal(pd);
 }
@@ -805,6 +873,8 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
 			goto err_enable_bus_protect;
 	}
 
+	scpsys_smi_ctx_restore(pd);
+
 	return 0;
 
 err_enable_bus_protect:
@@ -876,6 +946,8 @@ static int scpsys_power_off(struct generic_pm_domain *genpd)
 	ret = scpsys_power_off_allowed(pd);
 	if (ret)
 		return ret;
+
+	scpsys_smi_ctx_save(pd);
 
 	return scpsys_power_off_internal(pd);
 }
@@ -955,6 +1027,12 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 			return dev_err_cast_probe(scpsys->dev, pd->supply,
 				      "%pOF: failed to get power supply.\n",
 				      node);
+	}
+
+	if (domain_data && domain_data->num_smi_ctx) {
+		ret = scpsys_smi_ctx_init(pd, node);
+		if (ret)
+			return ERR_PTR(ret);
 	}
 
 	num_clks = of_clk_get_parent_count(node);
