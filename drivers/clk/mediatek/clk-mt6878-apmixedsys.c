@@ -11,11 +11,13 @@
 #include <linux/iopoll.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/soc/mediatek/mt6878-apmixedsys.h>
 
 #include "clk-mtk.h"
 #include "clk-pll.h"
@@ -170,9 +172,8 @@ static const struct mtk_pll_data apmixed_plls[] = {
 		0, 0, 0/*tuner*/,
 		MSDCPLL_CON1, 0, 22/*pcw*/),
 	PLL_HWV(CLK_APMIXED_MMPLL, "mmpll", MMPLL_CON0, 3, 0, MMPLL_CON1),
-	/* The root file system lives on UFS: keep its PLL running. */
 	PLL_SETCLR(CLK_APMIXED_UFSPLL, "ufspll",
-		2, 0, PLL_AO,
+		2, 0, 0,
 		UFSPLL_CON1, 24/*pd*/,
 		0, 0, 0/*tuner*/,
 		UFSPLL_CON1, 0, 22/*pcw*/),
@@ -339,6 +340,66 @@ static struct clk_hw *mt6878_hwv_pll_register(struct device *dev,
 	return hw;
 }
 
+/*
+ * The root file system lives on UFS, whose controller and PHY run from
+ * UFSPLL. Hold it from probe until the UFS host driver releases it after
+ * shutting its link and reference clock down, and takes it back on resume.
+ */
+static DEFINE_MUTEX(mt6878_ufspll_lock);
+static struct clk *mt6878_ufspll;
+static bool mt6878_ufspll_held;
+
+int mt6878_ufspll_hold(void)
+{
+	int ret = 0;
+
+	mutex_lock(&mt6878_ufspll_lock);
+	if (!mt6878_ufspll) {
+		ret = -ENODEV;
+	} else if (!mt6878_ufspll_held) {
+		ret = clk_prepare_enable(mt6878_ufspll);
+		mt6878_ufspll_held = !ret;
+	}
+	mutex_unlock(&mt6878_ufspll_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6878_ufspll_hold);
+
+void mt6878_ufspll_release(void)
+{
+	mutex_lock(&mt6878_ufspll_lock);
+	if (mt6878_ufspll_held) {
+		clk_disable_unprepare(mt6878_ufspll);
+		mt6878_ufspll_held = false;
+	}
+	mutex_unlock(&mt6878_ufspll_lock);
+}
+EXPORT_SYMBOL_GPL(mt6878_ufspll_release);
+
+static int mt6878_ufspll_init(struct clk_hw *hw)
+{
+	struct clk *clk;
+	int ret;
+
+	clk = clk_hw_get_clk(hw, "ufspll-hold");
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+
+	ret = clk_prepare_enable(clk);
+	if (ret) {
+		clk_put(clk);
+		return ret;
+	}
+
+	mutex_lock(&mt6878_ufspll_lock);
+	mt6878_ufspll = clk;
+	mt6878_ufspll_held = true;
+	mutex_unlock(&mt6878_ufspll_lock);
+
+	return 0;
+}
+
 static int clk_mt6878_apmixed_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -391,6 +452,10 @@ static int clk_mt6878_apmixed_probe(struct platform_device *pdev)
 
 		clk_data->hws[data->id] = hw;
 	}
+
+	r = mt6878_ufspll_init(clk_data->hws[CLK_APMIXED_UFSPLL]);
+	if (r)
+		return dev_err_probe(dev, r, "failed to hold UFSPLL\n");
 
 	r = of_clk_add_hw_provider(node, of_clk_hw_onecell_get, clk_data);
 	if (r)
