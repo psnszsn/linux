@@ -19,6 +19,7 @@
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
+#include <linux/soc/mediatek/mt6878-apmixedsys.h>
 
 #include <ufs/ufshcd.h>
 #include "ufshcd-pltfrm.h"
@@ -783,6 +784,46 @@ static void ufs_mtk_mcq_enable_irq(struct ufs_hba *hba)
 	host->is_mcq_intr_enabled = true;
 }
 
+/*
+ * On MT6878 the UFS PLL is shared with the clock driver, which turns it off
+ * in system sleep once the UFS host has released it. Hold it while the host
+ * is in use and release it when the host is suspended and the reference
+ * clock request of the PHY has been dropped.
+ */
+static int ufs_mtk_pll_hold(struct ufs_hba *hba)
+{
+	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
+
+	if (!host->pll_handover)
+		return 0;
+
+	return mt6878_ufspll_hold();
+}
+
+static void ufs_mtk_pll_release(struct ufs_hba *hba)
+{
+	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
+
+	if (host->pll_handover && !host->ref_clk_enabled)
+		mt6878_ufspll_release();
+}
+
+/* Without the PLL the controller cannot be accessed: fail further requests */
+static int ufs_mtk_pll_hold_or_fail(struct ufs_hba *hba)
+{
+	unsigned long flags;
+	int ret;
+
+	ret = ufs_mtk_pll_hold(hba);
+	if (ret) {
+		spin_lock_irqsave(hba->host->host_lock, flags);
+		hba->ufshcd_state = UFSHCD_STATE_ERROR;
+		spin_unlock_irqrestore(hba->host->host_lock, flags);
+	}
+
+	return ret;
+}
+
 /**
  * ufs_mtk_setup_clocks - enables/disable clocks
  * @hba: host controller instance
@@ -805,6 +846,12 @@ static int ufs_mtk_setup_clocks(struct ufs_hba *hba, bool on,
 	 */
 	if (!host)
 		return 0;
+
+	if (on && status == PRE_CHANGE) {
+		ret = ufs_mtk_pll_hold(hba);
+		if (ret)
+			return ret;
+	}
 
 	if (!on && status == PRE_CHANGE) {
 		if (ufshcd_is_link_off(hba)) {
@@ -1241,6 +1288,9 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	/* Initialize host capability */
 	ufs_mtk_init_host_caps(hba);
 
+	host->pll_handover = of_device_is_compatible(dev->of_node,
+						     "mediatek,mt6878-ufshci");
+
 	ufs_mtk_init_mcq_irq(hba);
 
 	err = ufs_mtk_bind_mphy(hba);
@@ -1256,8 +1306,12 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	/* Enable runtime autosuspend */
 	hba->caps |= UFSHCD_CAP_RPM_AUTOSUSPEND;
 
-	/* Enable clock-gating */
-	hba->caps |= UFSHCD_CAP_CLK_GATING;
+	/*
+	 * Enable clock-gating, except when the UFS PLL is handed over to the
+	 * clock driver: the PLL is then managed through runtime and system PM.
+	 */
+	if (!host->pll_handover)
+		hba->caps |= UFSHCD_CAP_CLK_GATING;
 
 	/* Enable inline encryption */
 	hba->caps |= UFSHCD_CAP_CRYPTO;
@@ -1851,6 +1905,10 @@ static int ufs_mtk_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	int err;
 	struct arm_smccc_res res;
 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
+
+	err = ufs_mtk_pll_hold(hba);
+	if (err)
+		return err;
 
 	if (hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL)
 		ufs_mtk_dev_vreg_set_lpm(hba, false);
@@ -2464,13 +2522,15 @@ static int ufs_mtk_system_suspend(struct device *dev)
 		goto out;
 
 	if (pm_runtime_suspended(hba->dev))
-		goto out;
+		goto release_pll;
 
 	ufs_mtk_dev_vreg_set_lpm(hba, true);
 
 	if (ufs_mtk_is_rtff_mtcmos(hba))
 		ufs_mtk_mtcmos_ctrl(false, res);
 
+release_pll:
+	ufs_mtk_pll_release(hba);
 out:
 	return ret;
 }
@@ -2483,6 +2543,10 @@ static int ufs_mtk_system_resume(struct device *dev)
 
 	if (pm_runtime_suspended(hba->dev))
 		goto out;
+
+	ret = ufs_mtk_pll_hold_or_fail(hba);
+	if (ret)
+		return ret;
 
 	if (ufs_mtk_is_rtff_mtcmos(hba))
 		ufs_mtk_mtcmos_ctrl(true, res);
@@ -2514,6 +2578,8 @@ static int ufs_mtk_runtime_suspend(struct device *dev)
 	if (host->phy_dev)
 		pm_runtime_put_sync(host->phy_dev);
 
+	ufs_mtk_pll_release(hba);
+
 	return 0;
 }
 
@@ -2522,6 +2588,11 @@ static int ufs_mtk_runtime_resume(struct device *dev)
 	struct ufs_hba *hba = dev_get_drvdata(dev);
 	struct ufs_mtk_host *host = ufshcd_get_variant(hba);
 	struct arm_smccc_res res;
+	int ret;
+
+	ret = ufs_mtk_pll_hold(hba);
+	if (ret)
+		return ret;
 
 	if (ufs_mtk_is_rtff_mtcmos(hba))
 		ufs_mtk_mtcmos_ctrl(true, res);
