@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MTK_ISP7SP_SENINF
+	tristate "MediaTek ISP 7sp SENINF CSI-2 receiver"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on OF
+	depends on PM
+	depends on VIDEO_DEV
+	select MEDIA_CONTROLLER
+	select VIDEO_V4L2_SUBDEV_API
+	select V4L2_FWNODE
+	help
+	  MIPI CSI-2 receiver (SENINF with the CSI PHY 3.1 C/D-PHY) of the
+	  MediaTek ISP 7sp camera system, as found on MT6878.  It feeds the
+	  CAMSV raw capture engine (VIDEO_MTK_ISP7SP_CAMSV).
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called mtk-seninf-isp7sp.
