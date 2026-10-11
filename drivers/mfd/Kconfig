@@ -1132,7 +1132,8 @@ config MFD_MT6363
 	help
 	  Say Y here to enable support for the MediaTek MT6363 PMIC, connected
 	  over SPMI. This driver provides the PMIC interrupt controller and
-	  registers the PMIC function devices (power and home keys).
+	  registers the PMIC function devices (regulators, power and home
+	  keys).
 
 	  This driver can also be built as a module. If so, the module
 	  will be called "mt6363-core".

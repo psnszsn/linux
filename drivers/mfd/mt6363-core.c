@@ -36,7 +36,24 @@ static const unsigned int mt6363_irq_status_regs[] = {
 	0x0043, 0x0044, 0x0f9e, 0x0f9f, 0x0c36, 0x0c37, 0x0c38,
 };
 
+/* Eight interrupts of one BUCK or LDO register, the overcurrent interrupts */
+#define MT6363_IRQ_REG_LINES(_reg)					\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 0, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 1, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 2, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 3, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 4, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 5, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 6, 8),				\
+	REGMAP_IRQ_REG_LINE((_reg) * 8 + 7, 8)
+
 static const struct regmap_irq mt6363_irqs[] = {
+	MT6363_IRQ_REG_LINES(0),
+	MT6363_IRQ_REG_LINES(1),
+	MT6363_IRQ_REG_LINES(2),
+	MT6363_IRQ_REG_LINES(3),
+	MT6363_IRQ_REG_LINES(4),
+	MT6363_IRQ_REG_LINES(5),
 	REGMAP_IRQ_REG(MT6363_IRQ_PWRKEY, 6, BIT(0)),
 	REGMAP_IRQ_REG(MT6363_IRQ_HOMEKEY, 6, BIT(1)),
 	REGMAP_IRQ_REG(MT6363_IRQ_PWRKEY_R, 6, BIT(3)),
@@ -84,6 +101,9 @@ static const struct mfd_cell mt6363_cells[] = {
 		.of_compatible = "mediatek,mt6363-keys",
 		.resources = mt6363_keys_resources,
 		.num_resources = ARRAY_SIZE(mt6363_keys_resources),
+	}, {
+		.name = "mt6363-regulator",
+		.of_compatible = "mediatek,mt6363-regulator",
 	},
 };
 
