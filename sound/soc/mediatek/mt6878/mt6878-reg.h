@@ -3,8 +3,9 @@
  * mt6878-reg.h  --  MediaTek MT6878 AFE register definitions
  *
  * Only the registers used by the driver (DL0/DL1/VUL0 memif, IRQ0/IRQ1/
- * IRQ13, ETDM IN4/OUT4, interconnect O116/O117) are listed.  Offsets and
- * bit fields are taken from MediaTek's downstream mt6878-reg.h.
+ * IRQ13, ETDM IN4/OUT4, ADDA DL/UL and MTKAIF, interconnect O014/O015/O018/
+ * O019/O116/O117) are listed.  Offsets and bit fields are taken from
+ * MediaTek's downstream mt6878-reg.h.
  *
  * Copyright (c) 2023 MediaTek Inc.
  */
@@ -40,6 +41,7 @@
 
 /* AUDIO_ENGEN_CON0 */
 #define AUDIO_26M_EN_ON_SFT		0
+#define AUDIO_F3P25M_EN_ON_SFT		1
 #define AUDIO_APLL1_EN_ON_SFT		2
 #define AUDIO_APLL2_EN_ON_SFT		3
 
@@ -83,6 +85,80 @@
  */
 #define AFE_IRQ_CLR_TOGGLE_BITS		(BIT(AFE_IRQ_CLR_CFG_SFT) | \
 					 BIT(AFE_IRQ_MISS_FLAG_CLR_CFG_SFT))
+
+/* ADDA DL (DAC path to the PMIC over MTKAIF) */
+#define AFE_ADDA_DL_SRC_CON0		0x04d0
+#define AFE_ADDA_DL_SRC_CON1		0x04d4
+#define AFE_ADDA_DL_SRC_DEBUG_MON0	0x04d8
+#define AFE_ADDA_DL_PREDIS_CON0		0x04dc
+#define AFE_ADDA_DL_PREDIS_CON1		0x04e0
+#define AFE_ADDA_DL_SDM_DCCOMP_CON	0x04ec
+#define AFE_ADDA_DL_SDM_OUT_MON		0x04fc
+#define AFE_ADDA_DL_SRC_LCH_MON		0x0500
+#define AFE_ADDA_DL_SRC_RCH_MON		0x0504
+#define AFE_ADDA_DL_SDM_AUTO_RESET_CON	0x0510
+
+/* AFE_ADDA_DL_SRC_CON0 */
+#define AFE_DL_INPUT_MODE_CTL_SFT	24
+#define AFE_DL_OUTPUT_SEL_CTL_SFT	18
+#define AFE_DL_MUTE_CH1_OFF_CTL_PRE_SFT	12
+#define AFE_DL_MUTE_CH2_OFF_CTL_PRE_SFT	11
+#define AFE_DL_VOICE_MODE_CTL_PRE_SFT	5
+#define AFE_DL_GAIN_ON_CTL_PRE_SFT	1
+#define AFE_DL_SRC_ON_TMP_CTL_PRE_SFT	0
+
+/* AFE_ADDA_DL_SRC_CON1 */
+#define AFE_DL_GAIN1_CTL_PRE_SFT	16
+#define AFE_DL_GAIN2_CTL_PRE_SFT	0
+
+/* AFE_ADDA_DL_SDM_DCCOMP_CON */
+#define AFE_DL_USE_3RD_SDM_SFT		28
+#define AFE_DL_USE_3RD_SDM_MASK_SFT	(0x1 << 28)
+#define AFE_DL_ATTGAIN_CTL_SFT		0
+#define AFE_DL_ATTGAIN_CTL_MASK_SFT	(0x3f << 0)
+
+/* AFE_ADDA_DL_SDM_AUTO_RESET_CON */
+#define AFE_DL_SDM_AUTO_RESET_TEST_ON_SFT	31
+
+/* ADDA UL0 (ADC path from the PMIC over MTKAIF) */
+#define AFE_ADDA_UL0_SRC_CON0		0x0bd0
+#define AFE_ADDA_UL0_SRC_DEBUG_MON0	0x0be0
+#define AFE_ADDA_UL0_SRC_MON0		0x0be4
+#define AFE_ADDA_UL0_SRC_MON1		0x0be8
+#define AFE_ADDA_UL0_IIR_COEF_02_01	0x0bec
+#define AFE_ADDA_UL0_IIR_COEF_04_03	0x0bf0
+#define AFE_ADDA_UL0_IIR_COEF_06_05	0x0bf4
+#define AFE_ADDA_UL0_IIR_COEF_08_07	0x0bf8
+#define AFE_ADDA_UL0_IIR_COEF_10_09	0x0bfc
+
+/* AFE_ADDA_UL0_SRC_CON0 */
+#define UL_VOICE_MODE_CH1_CH2_CTL_SFT	17
+#define UL_VOICE_MODE_CH1_CH2_CTL_MASK_SFT	(0x7 << 17)
+#define UL_IIR_ON_TMP_CTL_SFT		10
+#define UL_IIR_ON_TMP_CTL_MASK_SFT	(0x1 << 10)
+#define UL_IIRMODE_CTL_SFT		7
+#define UL_IIRMODE_CTL_MASK_SFT		(0x7 << 7)
+#define UL_SRC_ON_TMP_CTL_SFT		0
+
+/* MTKAIF */
+#define AFE_MTKAIF0_CFG0		0x1190
+#define AFE_MTKAIF0_RX_CFG0		0x1198
+#define AFE_MTKAIF0_RX_CFG2		0x11a0
+#define AFE_MTKAIF1_CFG0		0x11f0
+#define AFE_AUD_PAD_TOP_CFG0		0x1204
+#define AFE_AUD_PAD_TOP_MON		0x1208
+
+/* AFE_MTKAIFn_CFG0 */
+#define RG_MTKAIF_RXIF_CLKINV_SFT	31
+/* AFE_MTKAIF0_RX_CFG0 */
+#define RG_MTKAIF0_RXIF_DATA_MODE_SFT	0
+/* AFE_MTKAIFn_RX_CFG2 */
+#define RG_MTKAIF_RXIF_DELAY_CYCLE_SFT	12
+#define RG_MTKAIF_RXIF_DELAY_CYCLE_MASK_SFT	(0xf << 12)
+#define RG_MTKAIF_RXIF_DELAY_DATA_SFT	8
+#define RG_MTKAIF_RXIF_DELAY_DATA_MASK_SFT	(0x1 << 8)
+/* AFE_AUD_PAD_TOP_CFG0 */
+#define RG_RX_FIFO_ON_SFT		0
 
 /* ETDM IN4 */
 #define ETDM_IN4_CON0			0x13c0
@@ -190,6 +266,15 @@
 #define I_DL0_CH2			(33 - 32)	/* I033 */
 #define I_DL1_CH1			(34 - 32)	/* I034 */
 #define I_DL1_CH2			(35 - 32)	/* I035 */
+
+/* interconnect: O014/O015 = ADDA DL CH1/CH2, inputs I032..I063 */
+#define AFE_CONN014_1			0x2244
+#define AFE_CONN015_1			0x2264
+/* interconnect: O018/O019 = VUL0 CH1/CH2, inputs I000..I031 */
+#define AFE_CONN018_0			0x22c0
+#define AFE_CONN019_0			0x22e0
+#define I_ADDA_UL_CH1			16
+#define I_ADDA_UL_CH2			17
 
 #define AFE_CONN_MON0			0x4084
 #define AFE_CONN_MON5			0x4098

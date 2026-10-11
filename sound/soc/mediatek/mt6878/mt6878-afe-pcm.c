@@ -3,8 +3,8 @@
  * MediaTek ALSA SoC AFE platform driver for MT6878
  *
  * Two DL memory interfaces (DL0 "primary", DL1 "voip") and one UL memory
- * interface (UL0, primary capture) as front-end DAIs and ETDM/I2S OUT4
- * (speaker amplifier) as back-end DAI.
+ * interface (UL0, primary capture) as front-end DAIs, ETDM/I2S OUT4
+ * (speaker amplifier) and ADDA (PMIC codec over MTKAIF) as back-end DAIs.
  *
  * Copyright (c) 2023 MediaTek Inc.
  */
@@ -445,6 +445,15 @@ static bool mt6878_is_volatile_reg(struct device *dev, unsigned int reg)
 	case AFE_VUL0_RCH_MON:
 	case AFE_VUL0_LCH_MON:
 	case AFE_VUL0_MON0:
+	/* ADDA / MTKAIF monitors */
+	case AFE_ADDA_DL_SRC_DEBUG_MON0:
+	case AFE_ADDA_DL_SDM_OUT_MON:
+	case AFE_ADDA_DL_SRC_LCH_MON:
+	case AFE_ADDA_DL_SRC_RCH_MON:
+	case AFE_ADDA_UL0_SRC_DEBUG_MON0:
+	case AFE_ADDA_UL0_SRC_MON0:
+	case AFE_ADDA_UL0_SRC_MON1:
+	case AFE_AUD_PAD_TOP_MON:
 		return true;
 	default:
 		return false;
@@ -671,6 +680,7 @@ static int mt6878_dai_memif_register(struct mtk_base_afe *afe)
 typedef int (*dai_register_cb)(struct mtk_base_afe *);
 static const dai_register_cb dai_register_cbs[] = {
 	mt6878_dai_etdm_register,
+	mt6878_dai_adda_register,
 	mt6878_dai_memif_register,
 };
 

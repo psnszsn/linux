@@ -20,6 +20,7 @@ enum {
 	MT6878_MEMIF_VUL0,
 	MT6878_MEMIF_NUM,
 	MT6878_DAI_I2S_OUT4 = MT6878_MEMIF_NUM,
+	MT6878_DAI_ADDA,
 	MT6878_DAI_NUM,
 };
 
@@ -34,6 +35,14 @@ enum {
 	MT6878_IRQ_13,
 	MT6878_IRQ_NUM,
 };
+
+enum {
+	MT6878_MTKAIF_PROTOCOL_1 = 0,
+	MT6878_MTKAIF_PROTOCOL_2,
+	MT6878_MTKAIF_PROTOCOL_2_CLK_P2,
+};
+
+#define MT6878_MTKAIF_MISO_NUM	3
 
 enum {
 	MT6878_APLL1 = 0,	/* 180.6336 MHz, 44.1 kHz family */
@@ -86,6 +95,16 @@ struct mt6878_afe_private {
 	/* ETDM OUT4 state */
 	int etdm_out4_apll;	/* enabled APLL, or -1 */
 	bool etdm_out4_on;
+
+	/* ADDA / MTKAIF (PMIC codec interface) */
+	struct pinctrl_state *adda_clk_mosi_on;
+	struct pinctrl_state *adda_dat_mosi[2];		/* off, on */
+	struct pinctrl_state *adda_dat_miso0[2];
+	struct pinctrl_state *adda_dat_miso1[2];
+	int mtkaif_protocol;
+	/* set by the machine driver: calibrated (or known good) phases */
+	int mtkaif_chosen_phase[MT6878_MTKAIF_MISO_NUM];
+	int mtkaif_phase_cycle[MT6878_MTKAIF_MISO_NUM];
 };
 
 int mt6878_rate_transform(struct device *dev, unsigned int rate);
@@ -95,5 +114,6 @@ void mt6878_afe_select_pins(struct mtk_base_afe *afe,
 			    struct pinctrl_state *state);
 
 int mt6878_dai_etdm_register(struct mtk_base_afe *afe);
+int mt6878_dai_adda_register(struct mtk_base_afe *afe);
 
 #endif

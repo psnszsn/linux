@@ -74,8 +74,9 @@ config SND_SOC_MT6878
 	select MFD_SYSCON
 	help
 	  This adds the ASoC platform driver for the MediaTek MT6878 audio
-	  front end: DL0/DL1 playback and UL0 capture memory interfaces and
-	  the ETDM/I2S OUT4 back end used for the speaker amplifier.
+	  front end: DL0/DL1 playback and UL0 capture memory interfaces, the
+	  ETDM/I2S OUT4 back end used for the speaker amplifier and the ADDA
+	  (MTKAIF) back end to the PMIC codec.
 	  Select Y if you have such device.
 	  If unsure select "N".
 
