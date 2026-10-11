@@ -346,6 +346,7 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 	struct drm_connector_list_iter conn_iter;
 	struct drm_device *dev = mtk_crtc->base.dev;
 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
+	const struct drm_dsc_config *dsc = NULL;
 	int ret;
 	int i;
 
@@ -403,12 +404,17 @@ static int mtk_crtc_ddp_hw_init(struct mtk_crtc *mtk_crtc)
 		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
 	mtk_mutex_enable(mtk_crtc->mutex);
 
+	/* stream compression: the output knows the configuration, the encoder needs it */
+	for (i = 0; i < mtk_crtc->ddp_comp_nr && !dsc; i++)
+		dsc = mtk_ddp_comp_get_dsc_config(mtk_crtc->ddp_comp[i]);
+
 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
 
 		if (i == 1)
 			mtk_ddp_comp_bgclr_in_on(comp);
 
+		mtk_ddp_comp_dsc_set(comp, dsc);
 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
 		mtk_ddp_comp_start(comp);
 	}
