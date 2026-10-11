@@ -1348,6 +1348,22 @@ static const char * const apll_td_m_parents[] = {
 	"aud_2_sel"
 };
 
+/*
+ * Muxes with users that the kernel does not see. The I2C controllers are
+ * given their source clock as a fixed rate, because the imp_iic_wrap gates
+ * between i2c_sel and the controllers must not be touched. The GPU firmware
+ * runs the GPU from the two reference clocks, and the boot loader sets up the
+ * DSI clock for the display. Leave them as the boot loader set them instead
+ * of switching them off as unused.
+ */
+#define MUX_GATE_CLR_SET_UPD_KEEP(_id, _name, _parents, _mux_ofs,	\
+			_mux_set_ofs, _mux_clr_ofs, _shift, _width,	\
+			_gate, _upd_ofs, _upd)				\
+		MUX_GATE_CLR_SET_UPD_FLAGS(_id, _name, _parents,	\
+			_mux_ofs, _mux_set_ofs, _mux_clr_ofs, _shift,	\
+			_width, _gate, _upd_ofs, _upd,			\
+			CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED)
+
 static const struct mtk_mux top_muxes[] = {
 	/* CLK_CFG_0 */
 	MUX_CLR_SET_UPD(CLK_TOP_AXI_SEL/* dts */, "axi_sel",
@@ -1516,7 +1532,7 @@ static const struct mtk_mux top_muxes[] = {
 		CLK_CFG_8_CLR/* set parent */, 8/* lsb */, 2/* width */,
 		15/* pdn */, CLK_CFG_UPDATE1/* upd ofs */,
 		TOP_MUX_SSUSB_XHCI_SHIFT/* upd shift */),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_I2C_SEL/* dts */, "i2c_sel",
+	MUX_GATE_CLR_SET_UPD_KEEP(CLK_TOP_I2C_SEL/* dts */, "i2c_sel",
 		i2c_parents/* parent */, CLK_CFG_8, CLK_CFG_8_SET,
 		CLK_CFG_8_CLR/* set parent */, 16/* lsb */, 2/* width */,
 		23/* pdn */, CLK_CFG_UPDATE1/* upd ofs */,
@@ -1624,7 +1640,7 @@ static const struct mtk_mux top_muxes[] = {
 		CLK_CFG_13_CLR/* set parent */, 24/* lsb */, 2/* width */,
 		CLK_CFG_UPDATE1/* upd ofs */, TOP_MUX_EMI_N_SHIFT/* upd shift */),
 	/* CLK_CFG_14 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_DSI_OCC_SEL/* dts */, "dsi_occ_sel",
+	MUX_GATE_CLR_SET_UPD_KEEP(CLK_TOP_DSI_OCC_SEL/* dts */, "dsi_occ_sel",
 		dsi_occ_parents/* parent */, CLK_CFG_14, CLK_CFG_14_SET,
 		CLK_CFG_14_CLR/* set parent */, 0/* lsb */, 2/* width */,
 		7/* pdn */, CLK_CFG_UPDATE1/* upd ofs */,
@@ -1681,12 +1697,12 @@ static const struct mtk_mux top_muxes[] = {
 		CLK_CFG_16_CLR/* set parent */, 24/* lsb */, 1/* width */,
 		CLK_CFG_UPDATE2/* upd ofs */, TOP_MUX_EMI_INTERFACE_546_SHIFT/* upd shift */),
 	/* CLK_CFG_18 */
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_MFG_REF_SEL/* dts */, "mfg_ref_sel",
+	MUX_GATE_CLR_SET_UPD_KEEP(CLK_TOP_MFG_REF_SEL/* dts */, "mfg_ref_sel",
 		mfg_ref_parents/* parent */, CLK_CFG_18, CLK_CFG_18_SET,
 		CLK_CFG_18_CLR/* set parent */, 8/* lsb */, 2/* width */,
 		15/* pdn */, CLK_CFG_UPDATE2/* upd ofs */,
 		TOP_MUX_MFG_REF_SHIFT/* upd shift */),
-	MUX_GATE_CLR_SET_UPD(CLK_TOP_MFGSC_REF_SEL/* dts */, "mfgsc_ref_sel",
+	MUX_GATE_CLR_SET_UPD_KEEP(CLK_TOP_MFGSC_REF_SEL/* dts */, "mfgsc_ref_sel",
 		mfgsc_ref_parents/* parent */, CLK_CFG_18, CLK_CFG_18_SET,
 		CLK_CFG_18_CLR/* set parent */, 16/* lsb */, 2/* width */,
 		23/* pdn */, CLK_CFG_UPDATE2/* upd ofs */,

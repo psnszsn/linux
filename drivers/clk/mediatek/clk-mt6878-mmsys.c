@@ -26,10 +26,19 @@ static const struct mtk_gate_regs mm1_cg_regs = {
 	.sta_ofs = 0x110,
 };
 
+/*
+ * The status registers are only accessible with the DISP power domain on,
+ * and the boot loader leaves the display pipeline running until the display
+ * driver takes it over. The gates are therefore never switched off as
+ * unused: the power domain and the display drivers switch them while powered.
+ */
+#define GATE_MM(_regs, _id, _name, _parent, _shift)			\
+	GATE_MTK_FLAGS(_id, _name, _parent, _regs, _shift,		\
+		       &mtk_clk_gate_ops_setclr, CLK_IGNORE_UNUSED)
 #define GATE_MM0(_id, _name, _parent, _shift)				\
-	GATE_MTK(_id, _name, _parent, &mm0_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MM(&mm0_cg_regs, _id, _name, _parent, _shift)
 #define GATE_MM1(_id, _name, _parent, _shift)				\
-	GATE_MTK(_id, _name, _parent, &mm1_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
+	GATE_MM(&mm1_cg_regs, _id, _name, _parent, _shift)
 
 static const struct mtk_gate mm_clks[] = {
 	GATE_MM0(CLK_MM_DISP_OVL0_2L, "mm_disp_ovl0_2l", "disp0_ck", 0),
