@@ -7,6 +7,7 @@
  */
 #include <linux/clk.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
@@ -66,7 +67,13 @@ enum dma_rx_status {
 };
 #endif
 
+struct mtk8250_soc_data {
+	/* Clocks stay on at runtime and are gated only in system sleep */
+	bool sleep_gate_clks;
+};
+
 struct mtk8250_data {
+	const struct mtk8250_soc_data	*soc;
 	int			line;
 	unsigned int		rx_pos;
 	unsigned int		clk_count;
@@ -77,6 +84,7 @@ struct mtk8250_data {
 	enum dma_rx_status	rx_status;
 #endif
 	int			rx_wakeup_irq;
+	bool			clks_gated;
 };
 
 /* flow control mode */
@@ -432,6 +440,9 @@ static int __maybe_unused mtk8250_runtime_suspend(struct device *dev)
 	struct mtk8250_data *data = dev_get_drvdata(dev);
 	struct uart_8250_port *up = serial8250_get_port(data->line);
 
+	if (data->soc && data->soc->sleep_gate_clks)
+		return 0;
+
 	/* wait until UART in idle status */
 	while
 		(serial_in(up, MTK_UART_DEBUG0));
@@ -445,6 +456,9 @@ static int __maybe_unused mtk8250_runtime_suspend(struct device *dev)
 static int __maybe_unused mtk8250_runtime_resume(struct device *dev)
 {
 	struct mtk8250_data *data = dev_get_drvdata(dev);
+
+	if (data->soc && data->soc->sleep_gate_clks)
+		return 0;
 
 	clk_prepare_enable(data->bus_clk);
 	clk_prepare_enable(data->uart_clk);
@@ -544,6 +558,7 @@ static int mtk8250_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	data->clk_count = 0;
+	data->soc = device_get_match_data(&pdev->dev);
 
 	if (is_of_node(fwnode)) {
 		err = mtk8250_probe_of(pdev, &uart.port, data);
@@ -606,6 +621,52 @@ static void mtk8250_remove(struct platform_device *pdev)
 	pm_runtime_put_noidle(&pdev->dev);
 }
 
+/* A still registered boot console would write to the gated UART. */
+static bool mtk8250_boot_console_registered(void)
+{
+	struct console *con;
+	bool found = false;
+	int cookie;
+
+	cookie = console_srcu_read_lock();
+	for_each_console_srcu(con) {
+		if (console_srcu_read_flags(con) & CON_BOOT) {
+			found = true;
+			break;
+		}
+	}
+	console_srcu_read_unlock(cookie);
+
+	return found;
+}
+
+static int mtk8250_sleep_gate_clks(struct mtk8250_data *data)
+{
+	struct uart_8250_port *up = serial8250_get_port(data->line);
+	unsigned int status;
+	int err;
+
+	/*
+	 * The serial core leaves the port running if it is a wakeup source
+	 * or a console that must stay alive across suspend.
+	 */
+	if (!up->port.suspended || !console_suspend_enabled ||
+	    mtk8250_boot_console_registered())
+		return 0;
+
+	/* Wait for the transmitter to go idle before removing its clocks */
+	err = read_poll_timeout(serial_in, status, !status, 10, 10000, false,
+				up, MTK_UART_DEBUG0);
+	if (err)
+		return err;
+
+	clk_disable_unprepare(data->uart_clk);
+	clk_disable_unprepare(data->bus_clk);
+	data->clks_gated = true;
+
+	return 0;
+}
+
 static int __maybe_unused mtk8250_suspend(struct device *dev)
 {
 	struct mtk8250_data *data = dev_get_drvdata(dev);
@@ -627,6 +688,17 @@ static int __maybe_unused mtk8250_suspend(struct device *dev)
 		}
 	}
 
+	if (data->soc && data->soc->sleep_gate_clks) {
+		err = mtk8250_sleep_gate_clks(data);
+		if (err) {
+			if (irq >= 0)
+				disable_irq_wake(irq);
+			pinctrl_pm_select_default_state(dev);
+			serial8250_resume_port(data->line);
+			return err;
+		}
+	}
+
 	return 0;
 }
 
@@ -634,6 +706,19 @@ static int __maybe_unused mtk8250_resume(struct device *dev)
 {
 	struct mtk8250_data *data = dev_get_drvdata(dev);
 	int irq = data->rx_wakeup_irq;
+	int err;
+
+	if (data->clks_gated) {
+		err = clk_prepare_enable(data->bus_clk);
+		if (err)
+			return err;
+		err = clk_prepare_enable(data->uart_clk);
+		if (err) {
+			clk_disable_unprepare(data->bus_clk);
+			return err;
+		}
+		data->clks_gated = false;
+	}
 
 	if (irq >= 0)
 		disable_irq_wake(irq);
@@ -650,7 +735,12 @@ static const struct dev_pm_ops mtk8250_pm_ops = {
 				NULL)
 };
 
+static const struct mtk8250_soc_data mt6878_uart_data = {
+	.sleep_gate_clks = true,
+};
+
 static const struct of_device_id mtk8250_of_match[] = {
+	{ .compatible = "mediatek,mt6878-uart", .data = &mt6878_uart_data },
 	{ .compatible = "mediatek,mt6577-uart" },
 	{ /* Sentinel */ }
 };
