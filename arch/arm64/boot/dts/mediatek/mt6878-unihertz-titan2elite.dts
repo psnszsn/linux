@@ -11,6 +11,7 @@
 /dts-v1/;
 #include "mt6878.dtsi"
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/adc/mediatek,mt6363-auxadc.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
@@ -689,9 +690,9 @@
 	};
 
 	/*
-	 * LK publishes the modem tag descriptor here; it tries /mddriver and
-	 * /soc/mddriver. The node describes transport resources and does not
-	 * start the modem.
+	 * LK finds this node by path (/mddriver or /soc/mddriver) and records
+	 * the modem image it loaded in ccci,modem_info_v2, for the modem
+	 * driver.
 	 */
 	mddriver {
 		compatible = "mediatek,mddriver";
@@ -1236,6 +1237,21 @@
 	status = "okay";
 };
 
+&modem {
+	vmodem-supply = <&titan_vmodem>;
+	vsram-supply = <&titan_vsram_modem>;
+	vdigrf-supply = <&titan_vdigrf>;
+	mediatek,boot-voltage-microvolt = <800000 800000 700000>;
+	io-channels = <&mt6363_adc MT6363_AUXADC_VIN1_OPEN>;
+	io-channel-names = "md";
+	/* from the modem image of the phone, not redistributable */
+	firmware-name = "mediatek/titan2elite/md1drdi.bin";
+	band-detect-gpios = <&pio 186 GPIO_ACTIVE_HIGH>,
+			    <&pio 187 GPIO_ACTIVE_HIGH>;
+	mediatek,sim-pins = <46 83 84 85>, <47 86 87 88>;
+	status = "okay";
+};
+
 &pio {
 	volume_key_pins: volume-key-pins {
 		pins-keys {
@@ -1546,52 +1562,6 @@
 		power-domains = <&spm MT6878_POWER_DOMAIN_MM_PROC_DORMANT>;
 	};
 
-	/*
-	 * Modem transport (out-of-tree CCCI and DPMAIF drivers). LK supplies
-	 * the modem memory layout; these nodes do not start the modem.
-	 */
-	dpmaif@10014000 {
-		compatible = "mediatek,mt6878-dpmaif";
-		reg = <0x10014000 0x1000>, <0x1022d000 0x1000>,
-		      <0x1022c000 0x1000>, <0x1022e000 0x1000>,
-		      <0x1020e000 0x1000>;
-		reg-names = "ao", "pd", "md-misc", "sram", "infra-reset";
-		interrupts = <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>;
-		clocks = <&infracfg_ao CLK_IFRAO_DPMAIF_MAIN>,
-			 <&infracfg_ao CLK_IFRAO_CLDMA_BCLK>,
-			 <&infracfg_ao CLK_IFRAO_RG_MMW_DPMAIF26M>;
-		clock-names = "main", "bus", "26m";
-		mediatek,infracfg = <&infracfg_ao>;
-	};
-
-	ccifdriver@10209000 {
-		compatible = "mediatek,ccci_ccif";
-		reg = <0x10209000 0x1000>, <0x1020a000 0x1000>;
-		interrupts = <GIC_SPI 228 IRQ_TYPE_LEVEL_HIGH 0>,
-			     <GIC_SPI 229 IRQ_TYPE_LEVEL_HIGH 0>;
-		clocks = <&infracfg_ao CLK_IFRAO_CCIF_AP>,
-			 <&infracfg_ao CLK_IFRAO_CCIF_MD>,
-			 <&infracfg_ao CLK_IFRAO_CCIF1_AP>,
-			 <&infracfg_ao CLK_IFRAO_CCIF1_MD>,
-			 <&infracfg_ao CLK_IFRAO_CCIF4_MD>,
-			 <&infracfg_ao CLK_IFRAO_CCIF5_MD>;
-		clock-names = "infra-ccif-ap", "infra-ccif-md", "infra-ccif1-ap",
-			      "infra-ccif1-md", "infra-ccif4-md", "infra-ccif5-md";
-		mediatek,sram-size = <0x200>;
-		mediatek,ccif-hw-reset-ver = <1>;
-		mediatek,ccif-hw-reset-bit = <26>;
-	};
-
-	md-ccif4@1024d000 {
-		compatible = "mediatek,md_ccif4";
-		reg = <0x1024d000 0x1000>;
-	};
-
-	md-ccif5@1025d000 {
-		compatible = "mediatek,md_ccif5";
-		reg = <0x1025d000 0x1000>;
-	};
-
 	/* out-of-tree GNSS driver; memory in LK's connectivity reservation */
 	gps@18c00000 {
 		compatible = "mediatek,mt6878-gps";
@@ -1740,6 +1710,11 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		mt6363_adc: adc {
+			compatible = "mediatek,mt6363-auxadc";
+			#io-channel-cells = <1>;
+		};
+
 		keys {
 			compatible = "mediatek,mt6363-keys";
 
@@ -1756,6 +1731,31 @@
 		regulators@30 {
 			compatible = "mediatek,mt6363-regulator";
 			reg = <0x30>;
+
+			/* Modem firmware controls these always-on supplies while running. */
+			titan_vmodem: vbuck2 {
+				regulator-name = "vbuck2";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <200>;
+				regulator-always-on;
+			};
+
+			titan_vsram_modem: vsram-modem {
+				regulator-name = "vsram-modem";
+				regulator-min-microvolt = <400000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <180>;
+				regulator-always-on;
+			};
+
+			titan_vdigrf: vbuck1 {
+				regulator-name = "vbuck1";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <200>;
+				regulator-always-on;
+			};
 
 			/* connectivity supplies */
 			mt6363_vcn13: vcn13 {
