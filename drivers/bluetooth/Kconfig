@@ -413,6 +413,21 @@ config BT_MTKUART
 	  Say Y here to compile support for MediaTek Bluetooth UART devices
 	  into the kernel or say M to compile it as module (btmtkuart).
 
+config BT_MTKBEIF
+	tristate "MediaTek MT6878 Bluetooth driver"
+	depends on BT_HCIUART
+	depends on MTK_CONSYS
+	depends on USB || !BT_HCIBTUSB_MTK
+	select BT_HCIUART_H4
+	select BT_MTK
+	help
+	  MediaTek Bluetooth driver for the controller built into the MT6878
+	  SoC, which exchanges HCI packets with its firmware through ring
+	  buffers in the memory of the connectivity subsystem (BEIF).
+
+	  Say Y here to compile support for the MT6878 Bluetooth controller
+	  into the kernel or say M to compile it as module (btmtkbeif).
+
 config BT_QCOMSMD
 	tristate "Qualcomm SMD based HCI support"
 	depends on RPMSG || (COMPILE_TEST && RPMSG=n)
