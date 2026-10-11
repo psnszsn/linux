@@ -39,6 +39,7 @@
 /* INFRACFG software resets */
 #define INFRACFG_RST_SET	0xf50
 #define INFRACFG_RST_CLR	0xf54
+#define INFRACFG_RST_DPMAIF	BIT(22)
 #define INFRACFG_RST_CCIF	BIT(26)
 
 /* INFRACFG_AO: CCIF4/5 modem side ready and power controls */

@@ -28,6 +28,7 @@
 #include <linux/wwan.h>
 
 #include "mtk_ccci.h"
+#include "mtk_ccci_dpmaif.h"
 #include "mtk_ccci_regs.h"
 
 #define BROM_CHECK_TRIES	100
@@ -171,6 +172,11 @@ static int ccci_boot(struct mtk_ccci *ccci)
 		return ret;
 	ccci_sip(MD_POWER_CONFIG, MD_CHECK_FLAG, 0);
 
+	/* The data path is set up before the modem runs */
+	ret = ccci_dpmaif_start(ccci->dpmaif);
+	if (ret)
+		return ret;
+
 	ret = ccci_md_power_on(ccci);
 	if (ret)
 		return ret;
@@ -249,12 +255,13 @@ out:
 	return ret;
 }
 
-/* Quiesce the modem, power it off, then stop the CCIF */
-void ccci_session_stop(struct mtk_ccci *ccci)
+/*
+ * Stop the events of the session and the packet DMA, the modem keeps its
+ * power. Called with the session lock held, the session running.
+ */
+static void ccci_session_quiesce(struct mtk_ccci *ccci)
 {
-	mutex_lock(&ccci->lock);
-	if (!ccci->session)
-		goto out;
+	lockdep_assert_held(&ccci->lock);
 
 	/* Writers check this under the ring lock before any CCIF access */
 	mutex_lock(&ccci->ring_lock);
@@ -281,6 +288,19 @@ void ccci_session_stop(struct mtk_ccci *ccci)
 	cancel_work_sync(&ccci->rx_work);
 	cancel_work_sync(&ccci->ee_work);
 
+	/* Stop the packet DMA before the modem */
+	ccci_dpmaif_quiesce(ccci->dpmaif);
+}
+
+/* Quiesce the modem, power it off, then stop the CCIF */
+void ccci_session_stop(struct mtk_ccci *ccci)
+{
+	mutex_lock(&ccci->lock);
+	if (!ccci->session)
+		goto out;
+
+	ccci_session_quiesce(ccci);
+
 	if (ccci->md_powered)
 		ccci_md_power_off(ccci);
 
@@ -291,6 +311,9 @@ void ccci_session_stop(struct mtk_ccci *ccci)
 		ccci_sip(CCIF_CLK_RELEASE, 0, 0);
 		ccci->ccif_started = false;
 	}
+
+	/* Reset the packet engine once the modem is off */
+	ccci_dpmaif_stop(ccci->dpmaif);
 
 	ccci_at_port_remove(ccci);
 	ccci_rpc_stop(ccci);
@@ -512,29 +535,39 @@ static int ccci_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ccci->dpmaif = ccci_dpmaif_init(ccci);
+	if (IS_ERR(ccci->dpmaif))
+		return PTR_ERR(ccci->dpmaif);
+
 	ret = devm_device_init_wakeup(dev);
 	if (ret)
-		return ret;
+		goto err_dpmaif;
 
 	ret = devm_pm_runtime_enable(dev);
 	if (ret)
-		return ret;
+		goto err_dpmaif;
 
 	/* Take the modem over from the boot loader, and switch it off */
 	ret = ccci_brom_check(ccci);
 	if (ret)
-		return ret;
+		goto err_dpmaif;
 	ret = pm_runtime_resume_and_get(dev);
 	if (ret)
-		return ret;
+		goto err_dpmaif;
 	ccci_md_power_off(ccci);
 
 	ccci->fs_port = ccci_fs_port_create(ccci);
-	if (IS_ERR(ccci->fs_port))
-		return dev_err_probe(dev, PTR_ERR(ccci->fs_port),
-				     "failed to create the file system port\n");
+	if (IS_ERR(ccci->fs_port)) {
+		ret = dev_err_probe(dev, PTR_ERR(ccci->fs_port),
+				    "failed to create the file system port\n");
+		goto err_dpmaif;
+	}
 
 	return 0;
+
+err_dpmaif:
+	ccci_dpmaif_exit(ccci->dpmaif);
+	return ret;
 }
 
 static void ccci_remove(struct platform_device *pdev)
@@ -552,6 +585,19 @@ static void ccci_remove(struct platform_device *pdev)
 		wwan_remove_port(port);
 	flush_work(&ccci->at_remove_work);
 	cancel_work_sync(&ccci->hangup_work);
+
+	ccci_dpmaif_exit(ccci->dpmaif);
+}
+
+/* A modem left running must not write into memory after a reboot */
+static void ccci_shutdown(struct platform_device *pdev)
+{
+	struct mtk_ccci *ccci = platform_get_drvdata(pdev);
+
+	mutex_lock(&ccci->lock);
+	if (ccci->session)
+		ccci_session_quiesce(ccci);
+	mutex_unlock(&ccci->lock);
 }
 
 static const struct of_device_id ccci_of_match[] = {
@@ -563,6 +609,7 @@ MODULE_DEVICE_TABLE(of, ccci_of_match);
 static struct platform_driver ccci_driver = {
 	.probe = ccci_probe,
 	.remove = ccci_remove,
+	.shutdown = ccci_shutdown,
 	.driver = {
 		.name = "mtk-ccci",
 		.of_match_table = ccci_of_match,

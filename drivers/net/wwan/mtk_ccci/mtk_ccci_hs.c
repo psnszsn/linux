@@ -27,6 +27,7 @@
 #include <clocksource/arm_arch_timer.h>
 
 #include "mtk_ccci.h"
+#include "mtk_ccci_dpmaif.h"
 #include "mtk_ccci_regs.h"
 
 /* Control channel messages */
@@ -624,6 +625,7 @@ void ccci_control_rx(struct mtk_ccci *ccci, unsigned int q,
 			break;
 		ccci->hs2 = true;
 		dev_info(ccci->dev, "modem ready\n");
+		ccci_dpmaif_ready(ccci->dpmaif, true);
 		if (ccci_at_port_create(ccci))
 			dev_err(ccci->dev, "failed to create the AT port\n");
 		wake_up_all(&ccci->wait);
@@ -653,6 +655,7 @@ void ccci_control_rx(struct mtk_ccci *ccci, unsigned int q,
 void ccci_exception(struct mtk_ccci *ccci)
 {
 	WRITE_ONCE(ccci->ee, true);
+	ccci_dpmaif_ready(ccci->dpmaif, false);
 	wake_up_all(&ccci->wait);
 }
 

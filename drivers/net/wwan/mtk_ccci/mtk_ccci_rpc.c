@@ -19,6 +19,7 @@
 #include <linux/unaligned.h>
 
 #include "mtk_ccci.h"
+#include "mtk_ccci_dpmaif.h"
 
 #define RPC_MAX_ARGS		6
 #define RPC_MAX_LEN		2048
@@ -38,6 +39,7 @@
 #define RPC_GET_GPIO_VAL	0x4006
 #define RPC_GET_ADC_VAL		0x4007
 #define RPC_GET_GPIO_ADC	0x4009
+#define RPC_LHIF_MAPPING	0x400d
 #define RPC_GET_DTS_VAL		0x400e
 #define RPC_GET_SAR_TABLE	0x4010
 #define RPC_DRDI		0x4014
@@ -421,6 +423,18 @@ bool ccci_rpc_rx(struct mtk_ccci *ccci, const struct ccci_header *request,
 				      RPC_PARAM_ERROR);
 		used = 28;
 		break;
+
+	case RPC_LHIF_MAPPING:
+		/* Uplink queue of a data session, applied before its link exists */
+		status = RPC_PARAM_ERROR;
+		if (count == 1 && args[0].len == 8) {
+			ret = ccci_dpmaif_remap(ccci->dpmaif,
+						get_unaligned_le32(args[0].data),
+						get_unaligned_le32(args[0].data + 4));
+			status = ret == -EINVAL ? RPC_PARAM_ERROR :
+				 ret ? RPC_FAILED : 0;
+		}
+		goto status_reply;
 
 	case RPC_RF_ECID:
 		/* Telemetry: checked, then dropped */

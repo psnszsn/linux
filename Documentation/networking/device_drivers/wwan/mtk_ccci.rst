@@ -43,4 +43,17 @@ Ports
   its files and is ready, and disappears when the modem stops. What the
   modem sends while the port is closed is dropped.
 
+Network interfaces
+==================
+
+IP packets go through the DPMAIF engine, as raw IP without a link layer
+header. Each data session of the modem (PDN) is a WWAN link whose ID is the
+session ID the modem reports, 0 to 20 (8 is reserved). Like the AT port,
+the links exist while the modem runs: the interface of link 0 appears when
+the modem is ready, others are added with::
+
+  ip link add dev wwan0-1 parentdev wwan0 type wwan linkid 1
+
+and all of them are removed when the modem stops.
+
 The modem boots with its radio off (``AT+CFUN=4``).

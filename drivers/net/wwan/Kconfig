@@ -116,8 +116,9 @@ config MTK_CCCI
 	help
 	  Enables the on-chip modem of the MediaTek MT6878 SoC, connected
 	  through the CCIF mailbox and shared memory (CCCI). It provides
-	  the AT port of the modem and the file system port, through which
-	  a user space daemon serves the NVRAM files of the modem.
+	  the AT port and the network interfaces of the modem, and the file
+	  system port, through which a user space daemon serves the NVRAM
+	  files of the modem.
 
 	  To compile this driver as a module, choose M here: the module will be
 	  called mtk_ccci.
