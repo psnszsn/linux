@@ -87,6 +87,8 @@ select:
           - mediatek,mt2712-pctl-a-syscfg
           - mediatek,mt6397-pctl-pmic-syscfg
           - mediatek,mt6878-hwv
+          - mediatek,mt6878-infracfg
+          - mediatek,mt6878-nemicfg-ao-mem
           - mediatek,mt6878-vlpcfg
           - mediatek,mt7981-topmisc
           - mediatek,mt7988-topmisc
@@ -202,6 +204,8 @@ properties:
               - mediatek,mt2712-pctl-a-syscfg
               - mediatek,mt6397-pctl-pmic-syscfg
               - mediatek,mt6878-hwv
+              - mediatek,mt6878-infracfg
+              - mediatek,mt6878-nemicfg-ao-mem
               - mediatek,mt6878-vlpcfg
               - mediatek,mt7981-topmisc
               - mediatek,mt7988-topmisc
