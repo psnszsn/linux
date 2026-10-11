@@ -148,6 +148,18 @@ config LEDS_AW2013
 	  To compile this driver as a module, choose M here: the module
 	  will be called leds-aw2013.
 
+config LEDS_AW36404
+	tristate "LED support for Awinic AW36404"
+	depends on LEDS_CLASS && GPIOLIB && OF
+	help
+	  This option enables support for the Awinic AW36404 single-wire
+	  LED driver, whose brightness is set by pulse counting on its
+	  enable line. It is used as keyboard backlight on the Unihertz
+	  Titan 2 Elite.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called leds-aw36404.
+
 config LEDS_BCM6328
 	tristate "LED Support for Broadcom BCM6328"
 	depends on LEDS_CLASS
