@@ -99,6 +99,12 @@ static bool scpsys_domain_is_on(struct scpsys_domain *pd)
 	return status && status2;
 }
 
+/* Second stage acknowledge, which defaults to the first stage one */
+static u32 scpsys_sta2nd_mask(const struct scpsys_domain_data *data)
+{
+	return data->sta2nd_mask ? data->sta2nd_mask : data->sta_mask;
+}
+
 static bool scpsys_hwv_domain_is_disable_done(struct scpsys_domain *pd)
 {
 	const struct scpsys_hwv_domain_data *hwv = pd->hwv_data;
@@ -470,19 +476,71 @@ static int scpsys_hwv_power_off(struct generic_pm_domain *genpd)
 	return scpsys_hwv_power_off_internal(pd);
 }
 
+/*
+ * Some SoCs (MT6878) acknowledge the two power switch stages separately:
+ * each stage must be acknowledged before the next one is requested.
+ */
+static int scpsys_staged_pwr_on(struct scpsys_domain *pd)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	u32 val;
+	int ret;
+
+	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+	ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs, val,
+				       val & pd->data->sta_mask,
+				       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	if (ret)
+		return ret;
+
+	udelay(50);
+
+	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+	return regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta2nd_offs,
+					val, val & scpsys_sta2nd_mask(pd->data),
+					MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+}
+
+static int scpsys_staged_pwr_off(struct scpsys_domain *pd)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	u32 val;
+	int ret;
+
+	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ISO_BIT);
+	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_RST_B_BIT);
+	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_CLK_DIS_BIT);
+
+	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+	ret = regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta_offs, val,
+				       !(val & pd->data->sta_mask),
+				       MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	if (ret)
+		return ret;
+
+	regmap_clear_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+	return regmap_read_poll_timeout(scpsys->base, pd->data->pwr_sta2nd_offs,
+					val, !(val & scpsys_sta2nd_mask(pd->data)),
+					MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+}
+
 static int scpsys_ctl_pwrseq_on(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	bool do_rtff_nrestore, tmp;
 	int ret;
 
-	/* subsys power on */
-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
-	regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_STAGED_PWR_ACK)) {
+		ret = scpsys_staged_pwr_on(pd);
+	} else {
+		/* subsys power on */
+		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_BIT);
+		regmap_set_bits(scpsys->base, pd->data->ctl_offs, PWR_ON_2ND_BIT);
 
-	/* wait until PWR_ACK = 1 */
-	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp, MTK_POLL_DELAY_US,
-				 MTK_POLL_TIMEOUT);
+		/* wait until PWR_ACK = 1 */
+		ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
 	if (ret < 0)
 		return ret;
 
@@ -716,14 +774,18 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 	if (ret < 0)
 		return ret;
 
-	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MODEM_PWRSEQ))
-		scpsys_modem_pwrseq_off(pd);
-	else
-		scpsys_ctl_pwrseq_off(pd);
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_STAGED_PWR_ACK)) {
+		ret = scpsys_staged_pwr_off(pd);
+	} else {
+		if (MTK_SCPD_CAPS(pd, MTK_SCPD_MODEM_PWRSEQ))
+			scpsys_modem_pwrseq_off(pd);
+		else
+			scpsys_ctl_pwrseq_off(pd);
 
-	/* wait until PWR_ACK = 0 */
-	ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp, MTK_POLL_DELAY_US,
-				 MTK_POLL_TIMEOUT);
+		/* wait until PWR_ACK = 0 */
+		ret = readx_poll_timeout(scpsys_domain_is_on, pd, tmp, !tmp,
+					 MTK_POLL_DELAY_US, MTK_POLL_TIMEOUT);
+	}
 	if (ret < 0)
 		return ret;
 
