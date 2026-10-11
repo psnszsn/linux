@@ -1038,6 +1038,27 @@
 			reg = <0x1401e000 0x1000>;
 		};
 
+		/*
+		 * The boot loader finds this node by name, loads the radio
+		 * firmware and fills in emi-addr; the emi properties are its
+		 * firmware layout.
+		 */
+		consys: consys@18000000 {
+			compatible = "mediatek,mt6878-6637-consys";
+			reg = <0x18000000 0x100000>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+			mediatek,topckgen = <&topckgen>;
+			emi-size = <0xc00000>;
+			emi-alignment = <0x100000>;
+			emi-max-addr = <0x90000000>;
+			ro-emi-size = <0x680000>;
+			rw-emi-size = <0x480000>;
+			ro-bt-emi-size = <0x2e0000>;
+			ro-gps-emi-size = <0xa0000>;
+			ro-wifi-emi-size = <0x300000>;
+			status = "disabled";
+		};
+
 		camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6878-camsys-main", "syscon";
 			reg = <0x1a000000 0x1000>;
@@ -1185,8 +1206,8 @@
 			reg = <0x1c001000 0x1000>;
 
 			/*
-			 * The connectivity, SSR, CCU and APU domains belong to
-			 * their firmware.
+			 * The SSR, CCU and APU domains belong to their
+			 * firmware.
 			 */
 			spm: power-controller {
 				compatible = "mediatek,mt6878-power-controller";
@@ -1200,6 +1221,11 @@
 
 				power-domain@MT6878_POWER_DOMAIN_MD {
 					reg = <MT6878_POWER_DOMAIN_MD>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6878_POWER_DOMAIN_CONN {
+					reg = <MT6878_POWER_DOMAIN_CONN>;
 					#power-domain-cells = <0>;
 				};
 
