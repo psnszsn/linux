@@ -583,3 +583,26 @@ out:
 
 	return err;
 }
+
+/* the firmware takes the receive filter as packet type flags */
+#define MT7921_LEGACY_RX_ALL_MULTICAST	BIT(2)
+#define MT7921_LEGACY_RX_BROADCAST	BIT(3)
+#define MT7921_LEGACY_RX_PROMISCUOUS	BIT(5)
+
+int mt7921_mcu_legacy_set_rxfilter(struct mt792x_dev *dev, bool other_bss)
+{
+	struct {
+		__le32 filter;
+		u8 rsv[64];
+	} __packed req = {};
+	u32 filter = MT7921_LEGACY_RX_ALL_MULTICAST |
+		     MT7921_LEGACY_RX_BROADCAST;
+
+	if (other_bss)
+		filter |= MT7921_LEGACY_RX_PROMISCUOUS;
+
+	req.filter = cpu_to_le32(filter);
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_RX_FILTER), &req,
+				 sizeof(req), false);
+}
