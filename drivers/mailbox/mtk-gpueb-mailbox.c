@@ -84,9 +84,13 @@ struct mtk_gpueb_mbox_variant {
  * @buf: buffer to read into
  * @chan: pointer to the channel to read
  */
-static void mtk_gpueb_mbox_read_rx(void *buf, struct mtk_gpueb_mbox_chan *chan)
+static void mtk_gpueb_mbox_read_rx(u32 *buf, struct mtk_gpueb_mbox_chan *chan)
 {
-	memcpy_fromio(buf, chan->ebm->mbox_mmio + chan->c->rx_offset, chan->c->rx_len);
+	int i;
+
+	/* Same as for sending, only use 32-bit accesses. */
+	for (i = 0; i < chan->c->rx_len; i += 4)
+		buf[i / 4] = readl(chan->ebm->mbox_mmio + chan->c->rx_offset + i);
 }
 
 static irqreturn_t mtk_gpueb_mbox_isr(int irq, void *data)
@@ -112,7 +116,7 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
 	status = atomic_cmpxchg(&ch->rx_status, GPUEB_MBOX_FULL | GPUEB_MBOX_BLOCKED,
 				GPUEB_MBOX_FULL);
 	if (status == (GPUEB_MBOX_FULL | GPUEB_MBOX_BLOCKED)) {
-		u8 buf[GPUEB_MBOX_MAX_RX_SIZE] = {};
+		u32 buf[GPUEB_MBOX_MAX_RX_SIZE / 4] = {};
 
 		mtk_gpueb_mbox_read_rx(buf, ch);
 		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
