@@ -304,7 +304,7 @@ static int mt7921_pci_probe(struct pci_dev *pdev,
 	struct mt76_dev *mdev;
 	void __iomem *regs;
 	u16 cmd, chipid;
-	u8 features;
+	u8 features = 0;
 	int ret;
 
 	ret = pcim_enable_device(pdev);

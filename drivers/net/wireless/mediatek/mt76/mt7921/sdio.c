@@ -127,7 +127,7 @@ static int mt7921s_probe(struct sdio_func *func,
 	struct ieee80211_ops *ops;
 	struct mt792x_dev *dev;
 	struct mt76_dev *mdev;
-	u8 features;
+	u8 features = 0;
 	int ret;
 
 	ops = mt792x_get_mac80211_ops(&func->dev, &mt7921_ops,

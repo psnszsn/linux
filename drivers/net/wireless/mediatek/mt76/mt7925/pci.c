@@ -355,7 +355,7 @@ static int mt7925_pci_probe(struct pci_dev *pdev,
 	struct mt792x_dev *dev;
 	struct mt76_dev *mdev;
 	bool is_mt7927_hw;
-	u8 features;
+	u8 features = 0;
 	int ret;
 	u16 cmd;
 

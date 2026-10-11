@@ -819,7 +819,12 @@ mt792x_get_mac80211_ops(struct device *dev,
 	if (!ops)
 		return NULL;
 
-	*fw_features = mt792x_get_offload_capability(dev, drv_data);
+	/*
+	 * Firmware loaded by the boot loader has no file to read the
+	 * capabilities from: the caller passes them in.
+	 */
+	if (drv_data)
+		*fw_features = mt792x_get_offload_capability(dev, drv_data);
 
 	if (mt792x_needs_cnm_runtime(drv_data))
 		*fw_features |= MT792x_FW_CAP_CNM;

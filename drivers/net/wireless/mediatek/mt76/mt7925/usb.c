@@ -178,7 +178,7 @@ static int mt7925u_probe(struct usb_interface *usb_intf,
 	struct ieee80211_hw *hw;
 	struct mt792x_dev *dev;
 	struct mt76_dev *mdev;
-	u8 features;
+	u8 features = 0;
 	int ret;
 
 	ops = mt792x_get_mac80211_ops(&usb_intf->dev, &mt7925_ops,
