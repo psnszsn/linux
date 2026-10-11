@@ -4,16 +4,20 @@
  * Author: James Liao <jamesjj.liao@mediatek.com>
  */
 
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
+#include <linux/pm_runtime.h>
 #include <linux/reset-controller.h>
 #include <linux/soc/mediatek/mtk-mmsys.h>
 
 #include "mtk-mmsys.h"
+#include "mt6878-mmsys.h"
 #include "mt8167-mmsys.h"
 #include "mt8173-mmsys.h"
 #include "mt8183-mmsys.h"
@@ -51,6 +55,12 @@ static const struct mtk_mmsys_driver_data mt6795_mmsys_driver_data = {
 
 static const struct mtk_mmsys_driver_data mt6797_mmsys_driver_data = {
 	.clk_driver = "clk-mt6797-mm",
+};
+
+static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
+	.routes = mmsys_mt6878_routing_table,
+	.num_routes = ARRAY_SIZE(mmsys_mt6878_routing_table),
+	.keep_powered = true,
 };
 
 static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
@@ -158,6 +168,8 @@ struct mtk_mmsys {
 	spinlock_t lock; /* protects mmsys_sw_rst_b reg */
 	struct reset_controller_dev rcdev;
 	struct cmdq_client_reg cmdq_base;
+	struct clk_bulk_data *clks;
+	int num_clks;
 };
 
 static void mtk_mmsys_update_bits(struct mtk_mmsys *mmsys, u32 offset, u32 mask, u32 val,
@@ -386,10 +398,38 @@ static const struct reset_control_ops mtk_mmsys_reset_ops = {
 	.reset = mtk_mmsys_reset,
 };
 
+static void mtk_mmsys_pm_put(void *data)
+{
+	pm_runtime_put(data);
+}
+
+static int mtk_mmsys_keep_powered(struct mtk_mmsys *mmsys, struct device *dev)
+{
+	int ret;
+
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to power on\n");
+
+	ret = devm_add_action_or_reset(dev, mtk_mmsys_pm_put, dev);
+	if (ret)
+		return ret;
+
+	mmsys->num_clks = devm_clk_bulk_get_all_enabled(dev, &mmsys->clks);
+	if (mmsys->num_clks < 0)
+		return dev_err_probe(dev, mmsys->num_clks, "Failed to enable clocks\n");
+
+	return 0;
+}
+
 static int mtk_mmsys_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct platform_device *clks;
+	struct platform_device *clks = NULL;
 	struct platform_device *drm;
 	struct mtk_mmsys *mmsys;
 	int ret;
@@ -426,13 +466,21 @@ static int mtk_mmsys_probe(struct platform_device *pdev)
 	if (ret)
 		dev_dbg(dev, "No mediatek,gce-client-reg!\n");
 
+	if (mmsys->data->keep_powered) {
+		ret = mtk_mmsys_keep_powered(mmsys, dev);
+		if (ret)
+			return ret;
+	}
+
 	platform_set_drvdata(pdev, mmsys);
 
-	clks = platform_device_register_data(&pdev->dev, mmsys->data->clk_driver,
-					     PLATFORM_DEVID_AUTO, NULL, 0);
-	if (IS_ERR(clks))
-		return PTR_ERR(clks);
-	mmsys->clks_pdev = clks;
+	if (mmsys->data->clk_driver) {
+		clks = platform_device_register_data(&pdev->dev, mmsys->data->clk_driver,
+						     PLATFORM_DEVID_AUTO, NULL, 0);
+		if (IS_ERR(clks))
+			return PTR_ERR(clks);
+		mmsys->clks_pdev = clks;
+	}
 
 	if (mmsys->data->is_vppsys)
 		goto out_probe_done;
@@ -457,12 +505,41 @@ static void mtk_mmsys_remove(struct platform_device *pdev)
 	platform_device_unregister(mmsys->clks_pdev);
 }
 
+/*
+ * The bus clocks of an always-powered mmsys are only released while the
+ * system sleeps, after the display pipeline has been suspended.
+ */
+static int mtk_mmsys_suspend_late(struct device *dev)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+
+	if (mmsys->num_clks)
+		clk_bulk_disable_unprepare(mmsys->num_clks, mmsys->clks);
+
+	return 0;
+}
+
+static int mtk_mmsys_resume_early(struct device *dev)
+{
+	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
+
+	if (!mmsys->num_clks)
+		return 0;
+
+	return clk_bulk_prepare_enable(mmsys->num_clks, mmsys->clks);
+}
+
+static const struct dev_pm_ops mtk_mmsys_pm_ops = {
+	LATE_SYSTEM_SLEEP_PM_OPS(mtk_mmsys_suspend_late, mtk_mmsys_resume_early)
+};
+
 static const struct of_device_id of_match_mtk_mmsys[] = {
 	{ .compatible = "mediatek,mt2701-mmsys", .data = &mt2701_mmsys_driver_data },
 	{ .compatible = "mediatek,mt2712-mmsys", .data = &mt2712_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
 	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
+	{ .compatible = "mediatek,mt6878-mmsys", .data = &mt6878_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8173-mmsys", .data = &mt8173_mmsys_driver_data },
 	{ .compatible = "mediatek,mt8183-mmsys", .data = &mt8183_mmsys_driver_data },
@@ -487,6 +564,7 @@ static struct platform_driver mtk_mmsys_drv = {
 	.driver = {
 		.name = "mtk-mmsys",
 		.of_match_table = of_match_mtk_mmsys,
+		.pm = pm_sleep_ptr(&mtk_mmsys_pm_ops),
 	},
 	.probe = mtk_mmsys_probe,
 	.remove = mtk_mmsys_remove,

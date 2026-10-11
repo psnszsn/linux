@@ -125,6 +125,9 @@ struct mtk_mmsys_routes {
  *             Please notice that this value has to be set to 1 (minimum) if
  *             ETHDR is bypassed, otherwise MIXER could wait too long and causing
  *             underflow.
+ * @keep_powered: Keep the mmsys power domain and its bus clocks enabled while
+ *                the driver is bound; the clocks are only gated in system
+ *                sleep.
  *
  * Each MMSYS (multi-media system) may have different settings, they may use
  * different clock sources, mux settings, reset control ...etc., and these
@@ -139,6 +142,7 @@ struct mtk_mmsys_driver_data {
 	const u32 num_resets;
 	const bool is_vppsys;
 	const u8 vsync_len;
+	const bool keep_powered;
 };
 
 /*
