@@ -73,8 +73,13 @@
 #define MT6878_PLL_FMIN		(1500UL * MHZ)
 #define MT6878_INTEGER_BITS	8
 
-#define PLL_SETCLR(_id, _name, _en_set_reg,			\
-		   _en_clr_bit, _flags, _pd_reg,		\
+/*
+ * One enable bit per PLL in PLLEN_ALL, with SET/CLR aliases. The second
+ * argument is the PLL's PLLRSTB_ALL bit; it is unused because none of these
+ * PLLs has a reset bar. The PCW change bit lives in CON1.
+ */
+#define PLL_SETCLR(_id, _name, _en_bit,				\
+		   _rstb_bit, _flags, _pd_reg,			\
 		   _pd_shift, _tuner_reg, _tuner_en_reg,	\
 		   _tuner_en_bit, _pcw_reg, _pcw_shift,		\
 		   _pcwbits) {					\
@@ -84,10 +89,13 @@
 	.en_reg = PLLEN_ALL,					\
 	.en_set_reg = PLLEN_ALL_SET,				\
 	.en_clr_reg = PLLEN_ALL_CLR,				\
+	.pll_en_bit = _en_bit,					\
+	.ops = &mtk_pll_setclr_ops,				\
 	.flags = _flags,					\
 	.fmax = MT6878_PLL_FMAX,				\
 	.fmin = MT6878_PLL_FMIN,				\
 	.pd_reg = _pd_reg,					\
+	.pcw_chg_reg = _pd_reg,					\
 	.pd_shift = _pd_shift,					\
 	.tuner_reg = _tuner_reg,				\
 	.tuner_en_reg = _tuner_en_reg,			\
@@ -155,8 +163,9 @@ static const struct mtk_pll_data apmixed_plls[] = {
 		MSDCPLL_CON1, 0, 22/*pcw*/),
 	PLL_FENC(CLK_APMIXED_MMPLL, "mmpll", MMPLL_CON0/*base*/, FENC_STATUS_CON0,
 		 3, 0, MMPLL_CON1, 24/*pd*/, MMPLL_CON1, 0, 22, 0/*tuner*/),
+	/* The root file system lives on UFS: keep its PLL running. */
 	PLL_SETCLR(CLK_APMIXED_UFSPLL, "ufspll",
-		2, 0, 0,
+		2, 0, PLL_AO,
 		UFSPLL_CON1, 24/*pd*/,
 		0, 0, 0/*tuner*/,
 		UFSPLL_CON1, 0, 22/*pcw*/),
