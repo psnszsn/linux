@@ -102,6 +102,20 @@ config MTK_MT6878_LPM
 	  enabled through the mt6878_lpm.deep_enabled parameter, and INFRA
 	  stays powered in it until the APU microcontroller has booted.
 
+config MTK_MT6878_APU
+	bool "MediaTek MT6878 APU microcontroller"
+	depends on ARM64 && HAVE_ARM_SMCCC
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on IOMMU_SUPPORT
+	select IOMMU_IO_PGTABLE_ARMV7S
+	select MFD_SYSCON
+	help
+	  Boots the microcontroller that controls the power of the MT6878
+	  APU and answers its messages. Once it runs, it powers the APU
+	  down when idle, which lets the SoC reach its deepest sleep
+	  states. The secure firmware only starts it shortly after
+	  power-on, so this driver is built in.
+
 config MTK_MT6878_PD_HOLDER
 	bool "MediaTek MT6878 power domain holder"
 	depends on PM

@@ -28,6 +28,9 @@
 /* IOMMU related SMC call */
 #define MTK_SIP_KERNEL_IOMMU_CONTROL	MTK_SIP_SMC_CMD(0x514)
 
+/* APU SMC call */
+#define MTK_SIP_APUSYS_CONTROL		MTK_SIP_SMC_CMD(0x51e)
+
 /* Connectivity subsystem SMC call */
 #define MTK_SIP_KERNEL_CONNSYS_CONTROL	MTK_SIP_SMC_CMD(0x534)
 
