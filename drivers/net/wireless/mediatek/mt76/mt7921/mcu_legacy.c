@@ -361,3 +361,225 @@ int mt7921_mcu_legacy_set_channel_domain(struct mt792x_phy *phy)
 	return mt76_mcu_send_msg(dev, MCU_CE_CMD(SET_CHAN_DOMAIN), &req,
 				 sizeof(req), false);
 }
+
+/*
+ * Transmit power limits per channel and rate group, in units of 0.5 dBm.
+ * The table is sent as one command per format: the 2.4/5 GHz channels in
+ * the HT/VHT and in the HE format, the 6 GHz channels in three parts each
+ * in the HE and the legacy rate format.
+ */
+#define MT7921_LEGACY_PWR_LIMIT_MAX	63
+/* the per-channel limit tables of the country power limit command */
+#define MT7921_LEGACY_PWR_LIMIT_TABLE	4
+/* channel number, up to 21 limits and two flag bytes */
+#define MT7921_LEGACY_PWR_ENTRY_LEN	24
+
+enum {
+	MT7921_LEGACY_PWR_LIMIT_HT_VHT = 1,
+	MT7921_LEGACY_PWR_LIMIT_HE = 2,
+	MT7921_LEGACY_PWR_LIMIT_6G_HE_1 = 4,
+	MT7921_LEGACY_PWR_LIMIT_6G_HE_2 = 5,
+	MT7921_LEGACY_PWR_LIMIT_6G_HE_3 = 6,
+	MT7921_LEGACY_PWR_LIMIT_ANT = 7,
+	MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_1 = 20,
+	MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_2 = 21,
+	MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_3 = 22,
+};
+
+struct mt7921_legacy_pwr_limit_hdr {
+	__le16 country;
+	u8 category;
+	u8 channels_num;
+	u8 keep;
+	u8 band_idx;
+	u8 type;
+	u8 version;
+} __packed;
+
+static const struct {
+	u8 type;
+	u8 version;
+	u8 first;
+	u8 last;
+	bool is_6ghz;
+} mt7921_legacy_pwr_tables[] = {
+	{ MT7921_LEGACY_PWR_LIMIT_HT_VHT, 1, 1, 165, false },
+	{ MT7921_LEGACY_PWR_LIMIT_HE, 1, 1, 165, false },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_HE_1, 0, 1, 93, true },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_HE_2, 0, 95, 185, true },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_HE_3, 0, 187, 233, true },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_1, 0, 1, 93, true },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_2, 0, 95, 185, true },
+	{ MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_3, 0, 187, 233, true },
+};
+
+/* the 20 MHz channels and the centres of the wider channels */
+static bool mt7921_legacy_pwr_chan_valid(int ch, bool is_6ghz)
+{
+	if (is_6ghz)
+		return ch == 2 || ch % 2;
+
+	if (ch <= 14)
+		return true;
+
+	if (ch >= 36 && ch <= 64)
+		return !(ch % 2);
+	if (ch >= 100 && ch <= 144)
+		return !(ch % 2);
+
+	return ch >= 149 && ch <= 165 && ch % 2;
+}
+
+static s8 mt7921_legacy_pwr_min(const s8 *val, int n)
+{
+	s8 min = MT7921_LEGACY_PWR_LIMIT_MAX;
+
+	while (n--)
+		min = min_t(s8, min, val[n]);
+
+	return min;
+}
+
+/* the lowest limit of MCS 0-4, 5-9 and 10-11 of a resource unit */
+static int mt7921_legacy_pwr_he(s8 *dest, const s8 *ru)
+{
+	dest[0] = mt7921_legacy_pwr_min(ru, 5);
+	dest[1] = mt7921_legacy_pwr_min(ru + 5, 5);
+	dest[2] = mt7921_legacy_pwr_min(ru + 10, 2);
+
+	return 3;
+}
+
+static int mt7921_legacy_pwr_entry(u8 type, s8 *dest,
+				   struct mt76_power_limits *limits)
+{
+	int i, n = 0;
+
+	switch (type) {
+	case MT7921_LEGACY_PWR_LIMIT_HT_VHT:
+	case MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_1:
+	case MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_2:
+	case MT7921_LEGACY_PWR_LIMIT_6G_LEGACY_3:
+		/* CCK 1/2M, 5.5/11M, OFDM 6-18M, 24-54M */
+		dest[n++] = mt7921_legacy_pwr_min(limits->cck, 2);
+		dest[n++] = mt7921_legacy_pwr_min(limits->cck + 2, 2);
+		dest[n++] = mt7921_legacy_pwr_min(limits->ofdm, 4);
+		dest[n++] = mt7921_legacy_pwr_min(limits->ofdm + 4, 4);
+		/* MCS 0-4 and 5-9 at 20, 40, 80 and 160 MHz */
+		for (i = 0; i < ARRAY_SIZE(limits->mcs); i++) {
+			dest[n++] = mt7921_legacy_pwr_min(limits->mcs[i], 5);
+			dest[n++] = mt7921_legacy_pwr_min(limits->mcs[i] + 5, 5);
+		}
+		break;
+	case MT7921_LEGACY_PWR_LIMIT_HE:
+		/* RU26 to RU996 */
+		for (i = 0; i < 6; i++)
+			n += mt7921_legacy_pwr_he(dest + n, limits->ru[i]);
+		break;
+	default:
+		/* RU26 to RU2x996 */
+		for (i = 0; i < 7; i++)
+			n += mt7921_legacy_pwr_he(dest + n, limits->ru[i]);
+		break;
+	}
+
+	/* followed by two flag bytes */
+	return n + 2;
+}
+
+static int
+mt7921_legacy_send_pwr_table(struct mt792x_phy *phy, int table,
+			     struct mt76_power_limits *limits, bool keep)
+{
+	bool is_6ghz = mt7921_legacy_pwr_tables[table].is_6ghz;
+	struct mt76_phy *mphy = phy->mt76;
+	int first = mt7921_legacy_pwr_tables[table].first;
+	int last = mt7921_legacy_pwr_tables[table].last;
+	struct mt7921_legacy_pwr_limit_hdr *hdr;
+	struct sk_buff *skb;
+	int ch, len;
+
+	skb = mt76_mcu_msg_alloc(mphy->dev, NULL, sizeof(*hdr) +
+				 (last - first + 1) *
+				 MT7921_LEGACY_PWR_ENTRY_LEN);
+	if (!skb)
+		return -ENOMEM;
+
+	hdr = (struct mt7921_legacy_pwr_limit_hdr *)skb_put_zero(skb,
+								 sizeof(*hdr));
+	hdr->category = MT7921_LEGACY_PWR_LIMIT_TABLE;
+	hdr->keep = keep;
+	hdr->type = mt7921_legacy_pwr_tables[table].type;
+	hdr->version = mt7921_legacy_pwr_tables[table].version;
+
+	for (ch = first; ch <= last; ch++) {
+		struct ieee80211_channel chan = {
+			.hw_value = ch,
+		};
+		u8 entry[MT7921_LEGACY_PWR_ENTRY_LEN] = {};
+		s8 max_power;
+
+		if (!mt7921_legacy_pwr_chan_valid(ch, is_6ghz))
+			continue;
+
+		if (is_6ghz)
+			chan.band = NL80211_BAND_6GHZ;
+		else if (ch <= 14)
+			chan.band = NL80211_BAND_2GHZ;
+		else
+			chan.band = NL80211_BAND_5GHZ;
+
+		max_power = mt76_connac_get_rate_power_limit(mphy, &chan,
+							     limits);
+		if (mphy->chandef.chan &&
+		    mphy->chandef.chan->hw_value == ch &&
+		    mphy->chandef.chan->band == chan.band)
+			mt76_connac_set_txpower_cur(mphy, max_power);
+
+		entry[0] = ch;
+		len = mt7921_legacy_pwr_entry(hdr->type, (s8 *)entry + 1,
+					      limits) + 1;
+		skb_put_data(skb, entry, len);
+		hdr->channels_num++;
+	}
+
+	return mt76_mcu_skb_send_msg(mphy->dev, skb,
+				     MCU_CE_CMD(SET_COUNTRY_POWER_LIMIT),
+				     false);
+}
+
+int mt7921_mcu_legacy_set_rate_txpower(struct mt792x_phy *phy)
+{
+	struct mt76_power_limits *limits;
+	struct mt7921_legacy_pwr_limit_hdr hdr = {
+		.category = MT7921_LEGACY_PWR_LIMIT_TABLE,
+		.keep = 1,
+		.type = MT7921_LEGACY_PWR_LIMIT_ANT,
+		.version = 1,
+	};
+	int i, err = 0;
+
+	limits = kmalloc_obj(*limits, GFP_KERNEL);
+	if (!limits)
+		return -ENOMEM;
+
+	for (i = 0; i < ARRAY_SIZE(mt7921_legacy_pwr_tables); i++) {
+		if (mt7921_legacy_pwr_tables[i].is_6ghz &&
+		    !phy->mt76->cap.has_6ghz)
+			continue;
+
+		/* the first table replaces the old ones */
+		err = mt7921_legacy_send_pwr_table(phy, i, limits, i > 0);
+		if (err)
+			goto out;
+	}
+
+	/* no per antenna limits */
+	err = mt76_mcu_send_msg(&phy->dev->mt76,
+				MCU_CE_CMD(SET_COUNTRY_POWER_LIMIT), &hdr,
+				sizeof(hdr), false);
+out:
+	kfree(limits);
+
+	return err;
+}

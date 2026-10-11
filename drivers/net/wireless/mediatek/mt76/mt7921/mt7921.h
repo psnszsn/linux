@@ -223,6 +223,7 @@ int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,
 			      struct ieee80211_scan_request *scan_req);
 int mt7921_mcu_legacy_set_channel_domain(struct mt792x_phy *phy);
+int mt7921_mcu_legacy_set_rate_txpower(struct mt792x_phy *phy);
 int mt7921_set_channel(struct mt76_phy *mphy);
 int mt7921_mcu_set_bss_pm(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			  bool enable);

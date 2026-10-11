@@ -1331,6 +1331,9 @@ int mt7921_set_tx_sar_pwr(struct ieee80211_hw *hw,
 	}
 	mt792x_init_acpi_sar_power(mt792x_hw_phy(hw), !sar);
 
+	if (mt7921_legacy_mcu(mt792x_hw_dev(hw)))
+		return mt7921_mcu_legacy_set_rate_txpower(mphy->priv);
+
 	return mt76_connac_mcu_set_rate_txpower(mphy);
 }
 
