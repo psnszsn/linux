@@ -64,7 +64,7 @@ struct pmif_bus {
 	size_t nclks;
 	u8 irq_min_sid;
 	u8 irq_max_sid;
-	u16 irq_en;
+	unsigned long irq_en;
 	raw_spinlock_t	lock;
 };
 
@@ -497,9 +497,17 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 
 			val &= ~(PMIF_RCS_IRQ_MASK << (BITS_PER_BYTE * bank));
 
-			/* Check if IRQs for this SID are enabled */
-			if (!(pbus->irq_en & BIT(sid)))
+			/*
+			 * Nobody requested an interrupt for this SID: clear its
+			 * status, or the level-triggered parent interrupt would
+			 * keep firing.
+			 */
+			if (!test_bit(sid, &pbus->irq_en)) {
+				mtk_spmi_writel(arb, pbus,
+						PMIF_RCS_IRQ_MASK << (BITS_PER_BYTE * bank), i);
+				irq_handled = true;
 				continue;
+			}
 
 			generic_handle_domain_irq_safe(pbus->dom, sid);
 			irq_handled = true;
@@ -526,20 +534,20 @@ static void mtk_spmi_rcs_irq_ack(struct irq_data *d)
 	mtk_spmi_writel(arb, pbus, PMIF_RCS_IRQ_MASK << shift, reg);
 }
 
-static void mtk_spmi_rcs_irq_enable(struct irq_data *d)
+static unsigned int mtk_spmi_rcs_irq_startup(struct irq_data *d)
 {
 	struct pmif_bus *pbus = irq_data_get_irq_chip_data(d);
-	irq_hw_number_t irq = irqd_to_hwirq(d);
 
-	pbus->irq_en |= BIT(irq);
+	set_bit(irqd_to_hwirq(d), &pbus->irq_en);
+
+	return 0;
 }
 
-static void mtk_spmi_rcs_irq_disable(struct irq_data *d)
+static void mtk_spmi_rcs_irq_shutdown(struct irq_data *d)
 {
 	struct pmif_bus *pbus = irq_data_get_irq_chip_data(d);
-	irq_hw_number_t irq = irqd_to_hwirq(d);
 
-	pbus->irq_en &= ~BIT(irq);
+	clear_bit(irqd_to_hwirq(d), &pbus->irq_en);
 }
 
 static int mtk_spmi_rcs_irq_set_wake(struct irq_data *d, unsigned int on)
@@ -552,8 +560,8 @@ static int mtk_spmi_rcs_irq_set_wake(struct irq_data *d, unsigned int on)
 static const struct irq_chip mtk_spmi_rcs_irq_chip = {
 	.name			= "spmi_rcs",
 	.irq_ack		= mtk_spmi_rcs_irq_ack,
-	.irq_enable		= mtk_spmi_rcs_irq_enable,
-	.irq_disable		= mtk_spmi_rcs_irq_disable,
+	.irq_startup		= mtk_spmi_rcs_irq_startup,
+	.irq_shutdown		= mtk_spmi_rcs_irq_shutdown,
 	.irq_set_wake		= mtk_spmi_rcs_irq_set_wake,
 };
 
