@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/mediatek/mediatek,mt6878-6637-consys.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 connectivity subsystem with MT6637 A-die
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The connectivity subsystem (CONNSYS) of the MT6878 SoC runs the Wi-Fi,
+  Bluetooth and GNSS processors. Its infrastructure (CONN_INFRA) has its
+  own power domain, drives the radio front end in a separate MT6637
+  analog die (A-die) over dedicated pins, and takes its clock and supplies
+  from the PMICs. The node describes CONN_INFRA; the radio functions use
+  it to power the subsystem up and down.
+
+  The boot loader finds this node by name (/soc/consys or /consys). It
+  reads the board identification and firmware layout properties below,
+  loads the radio firmware into a memory carve-out, stores the carve-out
+  address in "emi-addr" and sets the compatible to the A-die it detected.
+  These properties are boot loader ABI, which is why they carry no vendor
+  prefix.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-6637-consys
+
+  reg:
+    maxItems: 1
+    description: CONN_INFRA registers
+
+  power-domains:
+    maxItems: 1
+
+  pinctrl-0: true
+  pinctrl-1: true
+  pinctrl-2: true
+
+  pinctrl-names:
+    description: |
+      default: the pins to the A-die idle, with CONNSYS off.
+      active: the pins to the A-die in use.
+      adie-config: like active, but with CONN_WF_CTRL2 driven as a GPIO at
+        the level that tells the A-die its clock frequency (low for 26 MHz,
+        high for 52 MHz), for the time the A-die is being configured.
+    items:
+      - const: default
+      - const: active
+      - const: adie-config
+
+  vcn13-supply:
+    description: 1.3 V supply of the A-die
+
+  vrfio18-supply:
+    description: Supply of the A-die interface, run at 1.7 V
+
+  vcn33-1-supply:
+    description: First 3.3 V supply of the A-die radio blocks
+
+  vcn33-2-supply:
+    description: Second 3.3 V supply of the A-die radio blocks
+
+  vant18-supply:
+    description: 1.8 V supply of the antenna path
+
+  mediatek,topckgen:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      The topckgen system controller, which holds the CONNSYS host clock
+      request enable.
+
+  emi-addr:
+    $ref: /schemas/types.yaml#/definitions/uint64
+    description:
+      Physical address of the firmware carve-out, written by the boot
+      loader.
+
+  emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the part of the carve-out the subsystem uses.
+
+  emi-alignment:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Alignment of the carve-out, for the boot loader.
+
+  emi-max-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Upper address limit of the carve-out, for the boot loader.
+
+  ro-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the read-only firmware area, for the boot loader.
+
+  rw-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the read-write firmware area, for the boot loader.
+
+  ro-bt-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the Bluetooth firmware, for the boot loader.
+
+  ro-gps-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the GNSS firmware, for the boot loader.
+
+  ro-wifi-emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the Wi-Fi firmware, for the boot loader.
+
+  hwid-node:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      GPIO numbers the boot loader samples to form the board variant
+      number.
+    maxItems: 3
+
+  adie-sku:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    description:
+      A-die type for each board variant number, in the boot loader's
+      encoding.
+    maxItems: 8
+
+required:
+  - compatible
+  - reg
+  - power-domains
+  - pinctrl-0
+  - pinctrl-1
+  - pinctrl-2
+  - pinctrl-names
+  - vcn13-supply
+  - vrfio18-supply
+  - vcn33-1-supply
+  - vcn33-2-supply
+  - vant18-supply
+  - mediatek,topckgen
+  - emi-size
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        consys@18000000 {
+            compatible = "mediatek,mt6878-6637-consys";
+            reg = <0x18000000 0x100000>;
+            power-domains = <&spm 1>;
+            pinctrl-names = "default", "active", "adie-config";
+            pinctrl-0 = <&consys_off_pins>;
+            pinctrl-1 = <&consys_on_pins>;
+            pinctrl-2 = <&consys_adie_config_pins>;
+            vcn13-supply = <&mt6363_vcn13>;
+            vrfio18-supply = <&mt6363_vrfio18>;
+            vcn33-1-supply = <&mt6369_vcn33_1>;
+            vcn33-2-supply = <&mt6369_vcn33_2>;
+            vant18-supply = <&mt6369_vant18>;
+            mediatek,topckgen = <&topckgen>;
+            emi-size = <0xc00000>;
+            emi-alignment = <0x100000>;
+            emi-max-addr = <0x90000000>;
+            ro-emi-size = <0x680000>;
+            rw-emi-size = <0x480000>;
+            ro-bt-emi-size = <0x2e0000>;
+            ro-gps-emi-size = <0xa0000>;
+            ro-wifi-emi-size = <0x300000>;
+            hwid-node = <92 132 131>;
+            adie-sku = <1 1 0 0 2 2 1 0>;
+        };
+    };
