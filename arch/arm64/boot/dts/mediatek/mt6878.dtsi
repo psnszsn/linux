@@ -1077,6 +1077,18 @@
 			status = "disabled";
 		};
 
+		bluetooth: bluetooth@18800000 {
+			compatible = "mediatek,mt6878-bluetooth";
+			reg = <0x18800000 0x1000>,
+			      <0x18812000 0x1000>,
+			      <0x18820000 0x1000>;
+			interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 132 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,consys = <&consys>;
+			mediatek,infracfg = <&infracfg_ao>;
+			status = "disabled";
+		};
+
 		camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6878-camsys-main", "syscon";
 			reg = <0x1a000000 0x1000>;
