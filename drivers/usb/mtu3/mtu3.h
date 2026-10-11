@@ -247,6 +247,9 @@ struct otg_switch_mtk {
  * @uwk: syscon including usb wakeup glue layer between SSUSB IP and SPM
  * @uwk_reg_base: the base address of the wakeup glue layer in @uwk
  * @uwk_vers: the version of the wakeup glue layer
+ * @spm_req_release: release the SPM resource request in system sleep
+ * @spm_req_released: the SPM resource request is currently released
+ * @spm_ctrl_saved: SPM request control value to restore on resume
  */
 struct ssusb_mtk {
 	struct device *dev;
@@ -274,6 +277,10 @@ struct ssusb_mtk {
 	struct regmap *uwk;
 	u32 uwk_reg_base;
 	u32 uwk_vers;
+	/* SPM resource request */
+	bool spm_req_release;
+	bool spm_req_released;
+	u32 spm_ctrl_saved;
 };
 
 /**

@@ -46,6 +46,47 @@ int ssusb_check_clocks(struct ssusb_mtk *ssusb, u32 ex_clks)
 	return 0;
 }
 
+/*
+ * The SSUSB IP keeps requesting SoC resources (clocks, power) from the SPM
+ * as long as its request bits are set, which keeps the SoC out of its
+ * deepest sleep state. Drop the requests in system sleep.
+ */
+static void ssusb_spm_req_release(struct ssusb_mtk *ssusb)
+{
+	void __iomem *ibase = ssusb->ippc_base;
+	u32 val, ack;
+	int ret;
+
+	if (!ssusb->spm_req_release || ssusb->spm_req_released)
+		return;
+
+	ssusb->spm_ctrl_saved = mtu3_readl(ibase, U3D_SSUSB_SPM_CTRL);
+	val = ssusb->spm_ctrl_saved & ~SSUSB_SPM_REQ_CLR_MSK;
+	mtu3_writel(ibase, U3D_SSUSB_SPM_CTRL, val);
+	ret = readl_poll_timeout(ibase + U3D_SSUSB_SPM_ACK, ack,
+				 (ack & SSUSB_SPM_REQ_MSK) ==
+				 (val & SSUSB_SPM_REQ_MSK), 100, 20000);
+	if (ret)
+		dev_warn(ssusb->dev, "SPM request release not acked, ack %#x\n",
+			 ack);
+	usleep_range(2000, 2500);
+	ssusb->spm_req_released = true;
+}
+
+/*
+ * The acknowledge does not reflect the restored request bits on MT6878, so
+ * only give the request time to settle.
+ */
+static void ssusb_spm_req_restore(struct ssusb_mtk *ssusb)
+{
+	if (!ssusb->spm_req_released)
+		return;
+
+	mtu3_writel(ssusb->ippc_base, U3D_SSUSB_SPM_CTRL, ssusb->spm_ctrl_saved);
+	usleep_range(2000, 2500);
+	ssusb->spm_req_released = false;
+}
+
 static int wait_for_ip_sleep(struct ssusb_mtk *ssusb)
 {
 	bool sleep_check = true;
@@ -272,6 +313,7 @@ static int get_ssusb_rscs(struct platform_device *pdev, struct ssusb_mtk *ssusb)
 		ssusb->dr_mode = USB_DR_MODE_OTG;
 
 	ssusb->force_vbus = of_property_read_bool(node, "mediatek,force-vbus");
+	ssusb->spm_req_release = of_device_is_compatible(node, "mediatek,mt6878-mtu3");
 	of_property_read_u32(node, "mediatek,u3p-dis-msk", &ssusb->u3p_dis_msk);
 
 	if (ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
@@ -517,6 +559,10 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 
 	dev_dbg(dev, "%s\n", __func__);
 
+	/* while the clocks are still running */
+	if (msg.event == PM_EVENT_SUSPEND)
+		ssusb_spm_req_release(ssusb);
+
 	switch (ssusb->dr_mode) {
 	case USB_DR_MODE_PERIPHERAL:
 		ret = ssusb_gadget_suspend(ssusb, msg);
@@ -551,6 +597,7 @@ static int mtu3_suspend_common(struct device *dev, pm_message_t msg)
 sleep_err:
 	resume_ip_and_ports(ssusb, msg);
 err:
+	ssusb_spm_req_restore(ssusb);
 	return ret;
 }
 
@@ -570,9 +617,12 @@ static int mtu3_resume_common(struct device *dev, pm_message_t msg)
 	if (ret)
 		goto phy_err;
 
+	ssusb_spm_req_restore(ssusb);
+
 	return resume_ip_and_ports(ssusb, msg);
 
 phy_err:
+	ssusb_spm_req_restore(ssusb);
 	clk_bulk_disable_unprepare(BULK_CLKS_CNT, ssusb->clks);
 clks_err:
 	return ret;
