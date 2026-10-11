@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6878-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Audio Front End
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  The Audio Front End (AFE) of the MediaTek MT6878 SoC. It moves audio
+  between memory and the ETDM (I2S) interfaces and the ADDA interface to
+  the PMIC audio codec (MTKAIF), and contains the gates of its own module
+  clocks (AUDIO_TOP_CON registers).
+
+properties:
+  compatible:
+    const: mediatek,mt6878-sound
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+  mediatek,apmixedsys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The apmixedsys syscon, to set up the APLL frequency tuners.
+
+  clocks:
+    items:
+      - description: mux for the audio internal bus
+      - description: mux for APLL1 (44.1 kHz family)
+      - description: APLL1
+      - description: mux for APLL2 (48 kHz family)
+      - description: APLL2
+      - description: mux for the audio engine clock 1
+      - description: APLL1 divided by 4
+      - description: mux for the audio engine clock 2
+      - description: APLL2 divided by 4
+      - description: mux for the audio high speed clock
+      - description: 26 MHz clock
+      - description: audio slave bus clock gate in PERICFG
+      - description: audio master bus clock gate in PERICFG
+      - description: audio internal bus clock gate in PERICFG
+
+  clock-names:
+    items:
+      - const: top_mux_audio_int
+      - const: top_mux_aud_1
+      - const: top_apll1_ck
+      - const: top_mux_aud_2
+      - const: top_apll2_ck
+      - const: top_mux_aud_eng1
+      - const: top_apll1_d4
+      - const: top_mux_aud_eng2
+      - const: top_apll2_d4
+      - const: top_mux_audio_h
+      - const: top_clk26m_clk
+      - const: aud_slv_ck_peri
+      - const: aud_mst_ck_peri
+      - const: aud_intbus_ck_peri
+
+  pinctrl-names:
+    description:
+      Pin states switched while the interfaces are in use. The MTKAIF data
+      pins to the PMIC codec and the I2S4 pins each have an "off" (GPIO) and
+      an "on" (audio function) state, the MTKAIF clock pin only an "on"
+      state.
+    minItems: 1
+    maxItems: 11
+    items:
+      enum:
+        - aud-clk-mosi-on
+        - aud-dat-mosi-off
+        - aud-dat-mosi-on
+        - aud-dat-miso0-off
+        - aud-dat-miso0-on
+        - aud-dat-miso1-off
+        - aud-dat-miso1-on
+        - aud-gpio-i2sin4-off
+        - aud-gpio-i2sin4-on
+        - aud-gpio-i2sout4-off
+        - aud-gpio-i2sout4-on
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - power-domains
+  - mediatek,apmixedsys
+  - clocks
+  - clock-names
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        afe: audio-controller@11050000 {
+            compatible = "mediatek,mt6878-sound";
+            reg = <0 0x11050000 0 0x9000>;
+            interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+            power-domains = <&spm 0>; /* MT6878_POWER_DOMAIN_AUDIO */
+            mediatek,apmixedsys = <&apmixedsys>;
+            clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+                     <&topckgen CLK_TOP_AUD_1_SEL>,
+                     <&topckgen CLK_TOP_APLL1>,
+                     <&topckgen CLK_TOP_AUD_2_SEL>,
+                     <&topckgen CLK_TOP_APLL2>,
+                     <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+                     <&topckgen CLK_TOP_APLL1_D4>,
+                     <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+                     <&topckgen CLK_TOP_APLL2_D4>,
+                     <&topckgen CLK_TOP_AUDIO_H_SEL>,
+                     <&topckgen CLK_TOP_TCK_26M_MX9>,
+                     <&pericfg_ao CLK_PERAOP_AUDIO0>,
+                     <&pericfg_ao CLK_PERAOP_AUDIO1>,
+                     <&pericfg_ao CLK_PERAOP_AUDIO2>;
+            clock-names = "top_mux_audio_int",
+                          "top_mux_aud_1",
+                          "top_apll1_ck",
+                          "top_mux_aud_2",
+                          "top_apll2_ck",
+                          "top_mux_aud_eng1",
+                          "top_apll1_d4",
+                          "top_mux_aud_eng2",
+                          "top_apll2_d4",
+                          "top_mux_audio_h",
+                          "top_clk26m_clk",
+                          "aud_slv_ck_peri",
+                          "aud_mst_ck_peri",
+                          "aud_intbus_ck_peri";
+            pinctrl-names = "aud-gpio-i2sout4-off", "aud-gpio-i2sout4-on";
+            pinctrl-0 = <&aud_i2sout4_off>;
+            pinctrl-1 = <&aud_i2sout4_on>;
+        };
+    };
+...
