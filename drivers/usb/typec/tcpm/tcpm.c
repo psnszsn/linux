@@ -5025,6 +5025,28 @@ static void tcpm_snk_detach(struct tcpm_port *port)
 	tcpm_detach(port);
 }
 
+/*
+ * A sink attached to a debug accessory (Rp on both CC pins, as presented by
+ * some hosts and test cables) is still powered from VBUS. Sink it like a
+ * plain Type-C attachment, so that the power supply reports online and the
+ * current advertised on CC applies, instead of leaving VBUS unused.
+ */
+static void tcpm_debug_acc_sink_vbus(struct tcpm_port *port)
+{
+	bool charge;
+
+	if (!tcpm_port_is_debug_sink(port))
+		return;
+
+	charge = port->vbus_present;
+	if (charge == port->vbus_charge)
+		return;
+
+	tcpm_set_current_limit(port, charge ? tcpm_get_current_limit(port) : 0,
+			       charge ? 5000 : 0);
+	tcpm_set_charge(port, charge);
+}
+
 static int tcpm_acc_attach(struct tcpm_port *port)
 {
 	int ret;
@@ -5054,6 +5076,8 @@ static int tcpm_acc_attach(struct tcpm_port *port)
 	tcpm_typec_connect(port);
 
 	port->attached = true;
+
+	tcpm_debug_acc_sink_vbus(port);
 
 	return 0;
 }
@@ -6649,6 +6673,9 @@ static void _tcpm_pd_vbus_on(struct tcpm_port *port)
 		if (tcpm_port_is_sink(port))
 			tcpm_set_state(port, SNK_ATTACHED, 0);
 		break;
+	case DEBUG_ACC_ATTACHED:
+		tcpm_debug_acc_sink_vbus(port);
+		break;
 	case SNK_TRYWAIT_DEBOUNCE:
 		/* Do nothing, waiting for Rp */
 		break;
@@ -6692,6 +6719,9 @@ static void _tcpm_pd_vbus_off(struct tcpm_port *port)
 	port->vbus_present = false;
 	port->vbus_never_low = false;
 	switch (port->state) {
+	case DEBUG_ACC_ATTACHED:
+		tcpm_debug_acc_sink_vbus(port);
+		break;
 	case SNK_HARD_RESET_SINK_OFF:
 		tcpm_set_state(port, SNK_HARD_RESET_WAIT_VBUS, 0);
 		break;
