@@ -15,12 +15,33 @@ description: |+
 
 allOf:
   - $ref: spmi.yaml
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-spmi
+    then:
+      required:
+        - interrupts
+        - interrupt-names
+        - interrupt-controller
+        - "#interrupt-cells"
+    else:
+      properties:
+        interrupts: false
+        interrupt-names: false
+        interrupt-controller: false
+        "#interrupt-cells": false
+      required:
+        - clocks
+        - clock-names
 
 properties:
   compatible:
     oneOf:
       - enum:
           - mediatek,mt6873-spmi
+          - mediatek,mt6878-spmi
           - mediatek,mt8195-spmi
       - items:
           - enum:
@@ -36,6 +57,23 @@ properties:
     items:
       - const: pmif
       - const: spmimst
+
+  interrupts:
+    maxItems: 1
+    description: RCS interrupt, raised when a slave sends an interrupt message
+
+  interrupt-names:
+    const: rcs
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 3
+    description: |
+      cell 1: slave ID for the requested interrupt (0-15)
+      cell 2: the requested peripheral interrupt (0-7)
+      cell 3: interrupt flags indicating level-sense information,
+              as defined in dt-bindings/interrupt-controller/irq.h
 
   clocks:
     minItems: 3
@@ -57,8 +95,6 @@ required:
   - compatible
   - reg
   - reg-names
-  - clocks
-  - clock-names
 
 unevaluatedProperties: false
 
@@ -79,5 +115,21 @@ examples:
                       "spmimst_clk_mux";
         assigned-clocks = <&topckgen CLK_TOP_PWRAP_ULPOSC_SEL>;
         assigned-clock-parents = <&topckgen CLK_TOP_OSC_D10>;
+    };
+
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spmi@1cc04000 {
+        compatible = "mediatek,mt6878-spmi";
+        reg = <0x1cc04000 0x8ff>,
+              <0x1cc01000 0x100>;
+        reg-names = "pmif", "spmimst";
+        interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+        interrupt-names = "rcs";
+        interrupt-controller;
+        #interrupt-cells = <3>;
+        #address-cells = <2>;
+        #size-cells = <0>;
     };
 ...
