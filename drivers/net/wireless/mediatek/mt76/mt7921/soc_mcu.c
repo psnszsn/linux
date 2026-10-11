@@ -3,6 +3,7 @@
  * Firmware start of the MT6878 connectivity subsystem Wi-Fi
  *
  * The boot loader loads the firmware; the boot ROM starts it on request.
+ * The running firmware then gets the board calibration data (NVRAM).
  */
 
 #include <linux/delay.h>
@@ -17,9 +18,14 @@ enum {
 	MCU_CMD_FW_IMAGE_START = 0x42,
 };
 
-/* the board calibration data (NVRAM) starts with a 256 byte header */
+/*
+ * NVRAM: a 256 byte header, then tag-length-value groups, each sent in a
+ * command of its own; the first one together with the header.
+ */
 #define MT7921A_NVRAM_MAC		4
 #define MT7921A_NVRAM_HDR_LEN		256
+#define MT7921A_NVRAM_TLV_HDR_LEN	3
+#define MT7921A_NVRAM_CMD_LEN		1500
 
 static int mt7921a_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 				      struct sk_buff *skb, int seq)
@@ -67,7 +73,7 @@ int mt7921a_load_nvram(struct mt792x_dev *dev, const char *name)
 	if (ret)
 		return ret;
 
-	if (fw->size < MT7921A_NVRAM_HDR_LEN) {
+	if (fw->size < MT7921A_NVRAM_HDR_LEN + MT7921A_NVRAM_TLV_HDR_LEN) {
 		ret = -EINVAL;
 		goto out;
 	}
@@ -84,6 +90,57 @@ out:
 	release_firmware(fw);
 
 	return ret;
+}
+
+/* length of the NVRAM group at @ofs, 0 at the end */
+static int mt7921a_nvram_tlv_len(struct mt7921a_dev *sdev, int ofs)
+{
+	const u8 *tlv = sdev->nvram + ofs;
+	int len;
+
+	if (ofs + MT7921A_NVRAM_TLV_HDR_LEN > sdev->nvram_len)
+		return 0;
+
+	if (!tlv[0] && !tlv[1] && !tlv[2])
+		return 0;
+
+	len = MT7921A_NVRAM_TLV_HDR_LEN + get_unaligned_le16(tlv + 1);
+	if (ofs + len > sdev->nvram_len)
+		return 0;
+
+	return len;
+}
+
+static int mt7921a_mcu_set_nvram(struct mt792x_dev *dev)
+{
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
+	int start = 0, ofs = MT7921A_NVRAM_HDR_LEN, len;
+
+	while ((len = mt7921a_nvram_tlv_len(sdev, ofs))) {
+		struct sk_buff *skb;
+		int ret;
+
+		ofs += len;
+		if (ofs - start > MT7921A_NVRAM_CMD_LEN)
+			return -EINVAL;
+
+		skb = mt76_mcu_msg_alloc(&dev->mt76, NULL,
+					 MT7921A_NVRAM_CMD_LEN);
+		if (!skb)
+			return -ENOMEM;
+
+		skb_put_data(skb, sdev->nvram + start, ofs - start);
+		skb_put_zero(skb, MT7921A_NVRAM_CMD_LEN - (ofs - start));
+
+		ret = mt76_mcu_skb_send_msg(&dev->mt76, skb,
+					    MCU_CE_CMD(SET_NVRAM), false);
+		if (ret)
+			return ret;
+
+		start = ofs;
+	}
+
+	return 0;
 }
 
 /* the boot loader loaded the firmware; start it */
@@ -143,5 +200,5 @@ int mt7921a_mcu_init(struct mt792x_dev *dev)
 	if (is_valid_ether_addr(addr))
 		ether_addr_copy(dev->mphy.macaddr, addr);
 
-	return 0;
+	return mt7921a_mcu_set_nvram(dev);
 }
