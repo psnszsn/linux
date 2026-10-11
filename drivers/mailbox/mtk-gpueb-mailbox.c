@@ -108,6 +108,23 @@ static irqreturn_t mtk_gpueb_mbox_isr(int irq, void *data)
 	return IRQ_NONE;
 }
 
+/**
+ * mtk_gpueb_mbox_deliver - pass a claimed message on to the client
+ * @ch: pointer to the channel, whose @rx_status must be GPUEB_MBOX_FULL
+ *
+ * Read the message, acknowledge it to the EB and hand it to the client, then
+ * release the channel for the next message.
+ */
+static void mtk_gpueb_mbox_deliver(struct mtk_gpueb_mbox_chan *ch)
+{
+	u32 buf[GPUEB_MBOX_MAX_RX_SIZE / 4] = {};
+
+	mtk_gpueb_mbox_read_rx(buf, ch);
+	writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
+	mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
+	atomic_set(&ch->rx_status, 0);
+}
+
 static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
 {
 	struct mtk_gpueb_mbox_chan *ch = data;
@@ -116,12 +133,7 @@ static irqreturn_t mtk_gpueb_mbox_thread(int irq, void *data)
 	status = atomic_cmpxchg(&ch->rx_status, GPUEB_MBOX_FULL | GPUEB_MBOX_BLOCKED,
 				GPUEB_MBOX_FULL);
 	if (status == (GPUEB_MBOX_FULL | GPUEB_MBOX_BLOCKED)) {
-		u32 buf[GPUEB_MBOX_MAX_RX_SIZE / 4] = {};
-
-		mtk_gpueb_mbox_read_rx(buf, ch);
-		writel(BIT(ch->num), ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_IRQ_CLR);
-		mbox_chan_received_data(&ch->ebm->mbox.chans[ch->num], buf);
-		atomic_set(&ch->rx_status, 0);
+		mtk_gpueb_mbox_deliver(ch);
 		return IRQ_HANDLED;
 	}
 
@@ -204,11 +216,32 @@ static bool mtk_gpueb_mbox_last_tx_done(struct mbox_chan *chan)
 	return !(readl(ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_TX_STS) & BIT(ch->num));
 }
 
+/*
+ * Deliver a pending message without waiting for the interrupt, e.g. while
+ * device interrupts are disabled during system suspend and resume.
+ */
+static bool mtk_gpueb_mbox_peek_data(struct mbox_chan *chan)
+{
+	struct mtk_gpueb_mbox_chan *ch = chan->con_priv;
+
+	if (!(readl(ch->ebm->mbox_ctl + GPUEB_MBOX_CTL_RX_STS) & BIT(ch->num)))
+		return false;
+
+	/* Claim the message, unless the interrupt handler already did. */
+	if (atomic_cmpxchg(&ch->rx_status, 0, GPUEB_MBOX_FULL))
+		return false;
+
+	mtk_gpueb_mbox_deliver(ch);
+
+	return true;
+}
+
 static const struct mbox_chan_ops mtk_gpueb_mbox_ops = {
 	.send_data = mtk_gpueb_mbox_send_data,
 	.startup = mtk_gpueb_mbox_startup,
 	.shutdown = mtk_gpueb_mbox_shutdown,
 	.last_tx_done = mtk_gpueb_mbox_last_tx_done,
+	.peek_data = mtk_gpueb_mbox_peek_data,
 };
 
 static int mtk_gpueb_mbox_probe(struct platform_device *pdev)
