@@ -30,6 +30,8 @@ obj-y += inv_mpu6050/
 
 obj-$(CONFIG_KMX61) += kmx61.o
 
+obj-$(CONFIG_SH5001) += sh5001.o
+
 obj-$(CONFIG_SMI240) += smi240.o
 
 obj-y += smi330/

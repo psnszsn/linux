@@ -112,6 +112,18 @@ source "drivers/iio/imu/inv_icm42600/Kconfig"
 source "drivers/iio/imu/inv_icm45600/Kconfig"
 source "drivers/iio/imu/inv_mpu6050/Kconfig"
 
+config SH5001
+	tristate "Senodia SH5001 6-axis IMU"
+	depends on SPI
+	select REGMAP_SPI
+	help
+	  Say Y here to build support for the Senodia SH5001 accelerometer
+	  and gyroscope on SPI (accelerometer, gyroscope and temperature
+	  channels, polled).
+
+	  This driver can also be built as a module. If so, the module will
+	  be called sh5001.
+
 config SMI240
 	tristate "Bosch Sensor SMI240 Inertial Measurement Unit"
 	depends on SPI
