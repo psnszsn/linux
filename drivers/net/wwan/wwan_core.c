@@ -312,6 +312,7 @@ out_unlock:
 static const struct {
 	const char * const name;	/* Port type name */
 	const char * const devsuf;	/* Port device name suffix */
+	bool exclusive;			/* Only one opener at a time */
 } wwan_port_types[WWAN_PORT_MAX + 1] = {
 	[WWAN_PORT_AT] = {
 		.name = "AT",
@@ -350,6 +351,11 @@ static const struct {
 		.devsuf = "mipc",
 	},
 	/* WWAN_PORT_NMEA is exported via the GNSS subsystem */
+	[WWAN_PORT_CCCI_FS] = {
+		.name = "CCCI_FS",
+		.devsuf = "ccci-fs",
+		.exclusive = true,
+	},
 };
 
 static ssize_t type_show(struct device *dev, struct device_attribute *attr,
@@ -751,6 +757,8 @@ static int wwan_port_op_start(struct wwan_port *port)
 	/* If port is already started, don't start again */
 	if (!port->start_count)
 		ret = port->ops->start(port);
+	else if (wwan_port_types[port->type].exclusive)
+		ret = -EBUSY;
 
 	if (!ret)
 		port->start_count++;

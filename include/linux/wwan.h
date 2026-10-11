@@ -20,6 +20,11 @@
  * @WWAN_PORT_ADB: ADB protocol control
  * @WWAN_PORT_MIPC: MTK MIPC diagnostic interface
  * @WWAN_PORT_NMEA: embedded GNSS receiver with NMEA output
+ * @WWAN_PORT_CCCI_FS: MediaTek CCCI file system service. The modem keeps its
+ *	configuration and calibration in files served by the host: each read
+ *	returns one request frame and each write sends one response frame,
+ *	both raw CCCI frames including their 16-byte CCCI header. Only one
+ *	process may open the port at a time.
  *
  * @WWAN_PORT_MAX: Highest supported port types
  * @WWAN_PORT_UNKNOWN: Special value to indicate an unknown port type
@@ -36,6 +41,7 @@ enum wwan_port_type {
 	WWAN_PORT_ADB,
 	WWAN_PORT_MIPC,
 	WWAN_PORT_NMEA,
+	WWAN_PORT_CCCI_FS,
 
 	/* Add new port types above this line */
 
