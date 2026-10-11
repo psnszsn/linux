@@ -12,6 +12,8 @@
 #include "mtk_mdp_rdma.h"
 #include "mtk_plane.h"
 
+struct drm_dsc_config;
+
 int mtk_aal_clk_enable(struct device *dev);
 void mtk_aal_clk_disable(struct device *dev);
 void mtk_aal_config(struct device *dev, unsigned int w,
@@ -49,6 +51,7 @@ unsigned int mtk_dpi_encoder_index(struct device *dev);
 
 void mtk_dsi_ddp_start(struct device *dev);
 void mtk_dsi_ddp_stop(struct device *dev);
+const struct drm_dsc_config *mtk_dsi_ddp_get_dsc_config(struct device *dev);
 bool mtk_dsi_ddp_is_cmd_mode(struct device *dev);
 bool mtk_dsi_ddp_is_busy(struct device *dev);
 void mtk_dsi_ddp_register_te_cb(struct device *dev, void (*te_cb)(void *),
