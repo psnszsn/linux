@@ -450,6 +450,7 @@ struct mtk_mmc_compatible {
 	bool support_new_tx;
 	bool support_new_rx;
 	bool support_spm_res_release;
+	bool runtime_sys_cg; /* gate sys_cg with the other clocks */
 	u8 cmd_rx_dly_default; /* CMD RX pad delay for untuned modes, 0: reset value */
 	u8 dat_rx_dly_default; /* DAT RX pad delay for untuned modes, 0: reset value */
 };
@@ -697,6 +698,7 @@ static const struct mtk_mmc_compatible mt6878_compat = {
 	.support_64g = true,
 	.support_new_tx = true,
 	.support_new_rx = true,
+	.runtime_sys_cg = true,
 	.cmd_rx_dly_default = 24,
 	.dat_rx_dly_default = 12,
 };
@@ -975,6 +977,8 @@ static void msdc_gate_clock(struct msdc_host *host)
 	clk_disable_unprepare(host->crypto_clk);
 	clk_disable_unprepare(host->src_clk_cg);
 	clk_disable_unprepare(host->src_clk);
+	if (host->dev_comp->runtime_sys_cg)
+		clk_disable_unprepare(host->sys_clk_cg);
 	clk_disable_unprepare(host->bus_clk);
 	clk_disable_unprepare(host->h_clk);
 }
@@ -986,6 +990,8 @@ static int msdc_ungate_clock(struct msdc_host *host)
 
 	clk_prepare_enable(host->h_clk);
 	clk_prepare_enable(host->bus_clk);
+	if (host->dev_comp->runtime_sys_cg)
+		clk_prepare_enable(host->sys_clk_cg);
 	clk_prepare_enable(host->src_clk);
 	clk_prepare_enable(host->src_clk_cg);
 	clk_prepare_enable(host->crypto_clk);
@@ -3010,10 +3016,17 @@ static int msdc_of_clock_parse(struct platform_device *pdev,
 			return PTR_ERR(host->src_clk_cg);
 	}
 
-	/* If present, always enable for this clock gate */
-	host->sys_clk_cg = devm_clk_get_optional_enabled(&pdev->dev, "sys_cg");
-	if (IS_ERR(host->sys_clk_cg))
-		host->sys_clk_cg = NULL;
+	if (host->dev_comp->runtime_sys_cg) {
+		/* Gated together with the other clocks */
+		host->sys_clk_cg = devm_clk_get_optional(&pdev->dev, "sys_cg");
+		if (IS_ERR(host->sys_clk_cg))
+			return PTR_ERR(host->sys_clk_cg);
+	} else {
+		/* If present, always enable for this clock gate */
+		host->sys_clk_cg = devm_clk_get_optional_enabled(&pdev->dev, "sys_cg");
+		if (IS_ERR(host->sys_clk_cg))
+			host->sys_clk_cg = NULL;
+	}
 
 	host->bulk_clks[0].id = "pclk_cg";
 	host->bulk_clks[1].id = "axi_cg";
@@ -3371,6 +3384,12 @@ static int msdc_runtime_suspend(struct device *dev)
 	if (host->dev_comp->support_spm_res_release)
 		sdr_set_bits(host->base + SDC_STS, SDC_STS_SPM_RESOURCE_RELEASE);
 
+	/* Nothing may touch the registers while the subsys clock is off */
+	if (host->dev_comp->runtime_sys_cg) {
+		disable_irq(host->irq);
+		cancel_delayed_work_sync(&host->req_timeout);
+	}
+
 	msdc_gate_clock(host);
 	return 0;
 }
@@ -3386,6 +3405,9 @@ static int msdc_runtime_resume(struct device *dev)
 		return ret;
 
 	msdc_restore_reg(host);
+
+	if (host->dev_comp->runtime_sys_cg)
+		enable_irq(host->irq);
 
 	if (sdio_irq_claimed(mmc) && host->pins_eint) {
 		pinctrl_select_state(host->pinctrl, host->pins_uhs);
