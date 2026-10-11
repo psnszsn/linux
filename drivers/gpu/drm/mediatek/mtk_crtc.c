@@ -1030,11 +1030,12 @@ static void mtk_crtc_atomic_disable(struct drm_crtc *crtc,
 	if (!mtk_crtc->enabled)
 		return;
 
-	/* a command-mode output gets no frame and no vblank once stopped */
-	if (mtk_crtc_cmd_mode_comp(mtk_crtc)) {
-		mtk_crtc_stop_frames(crtc);
+	/*
+	 * The frames of a command-mode output were stopped in the commit
+	 * tail, it gets no frame and no vblank any more.
+	 */
+	if (mtk_crtc_cmd_mode_comp(mtk_crtc))
 		goto planes_disabled;
-	}
 
 	/* Set all pending plane state to disabled */
 	for (i = 0; i < mtk_crtc->layer_nr; i++) {

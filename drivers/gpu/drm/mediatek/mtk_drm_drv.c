@@ -38,8 +38,22 @@
 #define DRIVER_MAJOR 1
 #define DRIVER_MINOR 0
 
+static void mtk_drm_atomic_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_crtc_state *old_crtc_state, *new_crtc_state;
+	struct drm_crtc *crtc;
+	int i;
+
+	/* command-mode outputs stop their frames before they are disabled */
+	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i)
+		if (old_crtc_state->active && drm_atomic_crtc_needs_modeset(new_crtc_state))
+			mtk_crtc_stop_frames(crtc);
+
+	drm_atomic_helper_commit_tail_rpm(state);
+}
+
 static const struct drm_mode_config_helper_funcs mtk_drm_mode_config_helpers = {
-	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
+	.atomic_commit_tail = mtk_drm_atomic_commit_tail,
 };
 
 static struct drm_framebuffer *
