@@ -1,0 +1,120 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6369.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6369 SPMI PMIC
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  The MT6369 is the second SPMI PMIC of MediaTek MT6878 boards. It provides
+  2 buck converters (VBUCK1, VPA), 15 LDOs and an audio codec with a
+  stereo headphone output, a receiver (earpiece) output and analog
+  microphone inputs, connected to the SoC audio front end over MTKAIF.
+
+properties:
+  compatible:
+    const: mediatek,mt6369
+
+  reg:
+    maxItems: 1
+
+  regulators:
+    type: object
+    description: Regulators of the PMIC.
+    additionalProperties: false
+
+    patternProperties:
+      "^v(buck1|pa)$":
+        description: Buck regulators
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+        properties:
+          regulator-allowed-modes:
+            description: |
+              Allowed buck operating modes:
+                0 - Normal mode with automatic power saving
+                1 - Forced Continuous Conduction mode (FCCM)
+                2 - Forced Low Power mode
+            maxItems: 3
+            items:
+              enum: [ 0, 1, 2 ]
+
+      "^v(sram-core|digrf|aux18|usb|ibr|io28|fp|tp|mch|mc|cn33-[12]|aud28|ant18|efuse)$":
+        description: LDO regulators
+        type: object
+        $ref: /schemas/regulator/regulator.yaml#
+        unevaluatedProperties: false
+        properties:
+          regulator-allowed-modes:
+            description: |
+              Allowed LDO operating modes:
+                0 - Normal mode
+                2 - Forced Low Power mode
+            maxItems: 2
+            items:
+              enum: [ 0, 2 ]
+
+  audio-codec:
+    type: object
+    description: Audio codec function of the PMIC.
+    additionalProperties: false
+
+    properties:
+      compatible:
+        const: mediatek,mt6369-sound
+
+      mediatek,clkbuf-pmic:
+        $ref: /schemas/types.yaml#/definitions/phandle
+        description:
+          The MT6685 PMIC whose XO_BBCK5 clock buffer supplies the 26 MHz
+          clock of the codec's digital part.
+
+    required:
+      - compatible
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@5 {
+            compatible = "mediatek,mt6369";
+            reg = <0x5 SPMI_USID>;
+
+            audio-codec {
+                compatible = "mediatek,mt6369-sound";
+                mediatek,clkbuf-pmic = <&mt6685>;
+            };
+
+            regulators {
+                vbuck1 {
+                    regulator-name = "mt6369_vbuck1";
+                    regulator-min-microvolt = <300000>;
+                    regulator-max-microvolt = <1193750>;
+                    regulator-allowed-modes = <0 1 2>;
+                    regulator-always-on;
+                };
+
+                vmch {
+                    regulator-name = "mt6369_vmch";
+                    regulator-min-microvolt = <2900000>;
+                    regulator-max-microvolt = <3000000>;
+                    regulator-allowed-modes = <0 2>;
+                };
+            };
+        };
+    };
