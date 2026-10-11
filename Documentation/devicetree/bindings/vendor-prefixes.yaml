@@ -1463,6 +1463,8 @@ patternProperties:
     description: Shenzhen SEI Robotics Co., Ltd
   "^semtech,.*":
     description: Semtech Corporation
+  "^senodia,.*":
+    description: Senodia Technologies (Shaoxing) Co., Ltd.
   "^senseair,.*":
     description: Senseair AB
   "^sensirion,.*":

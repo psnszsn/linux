@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/magnetometer/senodia,st480ms.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Senodia ST480MS 3-axis magnetometer
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  3-axis magnetometer with a register-mapped I2C interface.
+
+properties:
+  compatible:
+    const: senodia,st480ms
+
+  reg:
+    maxItems: 1
+
+  vdd-supply: true
+
+  vddio-supply: true
+
+  mount-matrix:
+    description: An optional 3x3 mounting rotation matrix.
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        magnetometer@c {
+            compatible = "senodia,st480ms";
+            reg = <0x0c>;
+            mount-matrix = "-1", "0", "0",
+                           "0", "1", "0",
+                           "0", "0", "-1";
+        };
+    };
