@@ -689,20 +689,6 @@
 	};
 
 	/*
-	 * Wi-Fi and Bluetooth (out-of-tree drivers). LK supplies the
-	 * reservations; the drivers find their addresses.
-	 */
-	bt@18800000 {
-		compatible = "mediatek,bt";
-		reg = <0 0x18800000 0 0x1000>, <0 0x18000000 0 0x1000>,
-		      <0 0x18001000 0 0x1000>, <0 0x18051000 0 0x1000>,
-		      <0 0x18060000 0 0x1000>, <0 0x18812000 0 0x1000>,
-		      <0 0x10001000 0 0x1000>;
-		interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>,
-			     <GIC_SPI 132 IRQ_TYPE_LEVEL_HIGH 0>;
-	};
-
-	/*
 	 * LK publishes the modem tag descriptor here; it tries /mddriver and
 	 * /soc/mddriver. The node describes transport resources and does not
 	 * start the modem.
@@ -805,6 +791,10 @@
 };
 
 &apu {
+	status = "okay";
+};
+
+&bluetooth {
 	status = "okay";
 };
 
