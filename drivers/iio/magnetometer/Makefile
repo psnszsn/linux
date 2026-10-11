@@ -37,6 +37,8 @@ obj-$(CONFIG_SENSORS_RM3100_SPI)	+= rm3100-spi.o
 
 obj-$(CONFIG_SI7210)			+= si7210.o
 
+obj-$(CONFIG_ST480MS)			+= st480ms.o
+
 obj-$(CONFIG_TI_TMAG5273)		+= tmag5273.o
 
 obj-$(CONFIG_YAMAHA_YAS530)		+= yamaha-yas530.o
