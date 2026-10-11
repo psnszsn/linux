@@ -13,9 +13,11 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/sizes.h>
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox/mtk-cmdq-mailbox.h>
@@ -74,6 +76,10 @@
 #define CMDQ_JUMP_BY_OFFSET		0x10000000
 #define CMDQ_JUMP_BY_PA			0x10000001
 
+/* GCE SRAM sleep control in the SPM */
+#define SPM_GCE_SRAM_SLEEP		BIT(0)
+#define SPM_GCE_SRAM_SLEEP_ACK		BIT(8)
+
 /* GCE service of the MediaTek TF-A */
 #define MTK_SIP_CMDQ_CONTROL		MTK_SIP_SMC_CMD(0x518)
 #define CMDQ_SMC_PREBUILT_ENABLE		3
@@ -103,8 +109,11 @@ struct cmdq {
 	struct cmdq_thread	*thread;
 	struct clk_bulk_data	*clocks;
 	struct clk		*timer_clk;
+	struct regmap		*spm;
 	bool			suspended;
 	bool			powered;
+	bool			sleep_powered;
+	bool			sram_asleep;
 };
 
 struct gce_plat {
@@ -121,12 +130,15 @@ struct gce_plat {
 	u8 gctl_sel;
 	/*
 	 * Fully initialize the GCE (with its TF-A state) each time it is
-	 * powered up, and keep it powered while runtime suspended.
+	 * powered up, keep it powered while runtime suspended and power it
+	 * down in system sleep.
 	 */
 	bool power_up_init;
 	/* events set to 1 by that initialization; all others are cleared */
 	const u16 *default_tokens;
 	u8 num_default_tokens;
+	/* power_up_init: SPM register of the GCE SRAM sleep control */
+	u16 spm_gce_sram;
 };
 
 static inline u32 cmdq_convert_gce_addr(dma_addr_t addr, const struct gce_plat *pdata)
@@ -269,6 +281,21 @@ static void cmdq_power_down(struct cmdq *cmdq)
 	clk_bulk_disable_unprepare(cmdq->pdata->gce_num, cmdq->clocks);
 }
 
+static int cmdq_sram_wake(struct cmdq *cmdq)
+{
+	u32 offset = cmdq->pdata->spm_gce_sram;
+	u32 val;
+	int ret;
+
+	ret = regmap_clear_bits(cmdq->spm, offset, SPM_GCE_SRAM_SLEEP);
+	if (ret)
+		return ret;
+
+	return regmap_read_poll_timeout(cmdq->spm, offset, val,
+					!(val & SPM_GCE_SRAM_SLEEP_ACK),
+					10, USEC_PER_SEC);
+}
+
 static int cmdq_power_up(struct cmdq *cmdq)
 {
 	int ret;
@@ -284,6 +311,16 @@ static int cmdq_power_up(struct cmdq *cmdq)
 	}
 
 	cmdq_gctl_value_toggle(cmdq, true);
+
+	if (cmdq->sram_asleep) {
+		ret = cmdq_sram_wake(cmdq);
+		if (ret) {
+			dev_err(cmdq->mbox.dev, "failed to wake up GCE SRAM: %d\n", ret);
+			cmdq_power_down(cmdq);
+			return ret;
+		}
+		cmdq->sram_asleep = false;
+	}
 
 	ret = cmdq_hw_init(cmdq);
 	if (ret) {
@@ -518,7 +555,8 @@ static int cmdq_runtime_suspend(struct device *dev)
 
 	/*
 	 * Powering up clears all events and redoes the TF-A setup, which is
-	 * only needed after MMINFRA lost power: keep the GCE powered.
+	 * only needed after MMINFRA lost power: keep the GCE powered (it is
+	 * powered down in system sleep only).
 	 */
 	if (cmdq->pdata->power_up_init)
 		return 0;
@@ -528,27 +566,65 @@ static int cmdq_runtime_suspend(struct device *dev)
 	return 0;
 }
 
+static bool cmdq_tasks_running(struct cmdq *cmdq)
+{
+	int i;
+
+	for (i = 0; i < cmdq->pdata->thread_nr; i++)
+		if (!list_empty(&cmdq->thread[i].task_busy_list))
+			return true;
+
+	return false;
+}
+
 static int cmdq_suspend(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
-	struct cmdq_thread *thread;
-	int i;
-	bool task_running = false;
 
 	cmdq->suspended = true;
 
-	for (i = 0; i < cmdq->pdata->thread_nr; i++) {
-		thread = &cmdq->thread[i];
-		if (!list_empty(&thread->task_busy_list)) {
-			task_running = true;
-			break;
+	if (cmdq_tasks_running(cmdq)) {
+		dev_warn(dev, "exist running task(s) in suspend\n");
+		/* They would be lost when the GCE is powered down. */
+		if (cmdq->pdata->power_up_init) {
+			cmdq->suspended = false;
+			return -EBUSY;
 		}
 	}
 
-	if (task_running)
-		dev_warn(dev, "exist running task(s) in suspend\n");
-
 	return pm_runtime_force_suspend(dev);
+}
+
+static int cmdq_suspend_noirq(struct device *dev)
+{
+	struct cmdq *cmdq = dev_get_drvdata(dev);
+
+	if (!cmdq->pdata->power_up_init)
+		return 0;
+
+	if (cmdq_tasks_running(cmdq))
+		return -EBUSY;
+
+	cmdq->sleep_powered = cmdq->powered;
+	if (cmdq->powered)
+		cmdq_power_down(cmdq);
+
+	/* The SRAM sleeps once MMINFRA is powered down. */
+	cmdq->sram_asleep = true;
+
+	return 0;
+}
+
+static int cmdq_resume_early(struct device *dev)
+{
+	struct cmdq *cmdq = dev_get_drvdata(dev);
+
+	if (!cmdq->sleep_powered)
+		return 0;
+
+	cmdq->sleep_powered = false;
+
+	return cmdq_power_up(cmdq);
 }
 
 static int cmdq_resume(struct device *dev)
@@ -871,6 +947,12 @@ static int cmdq_probe(struct platform_device *pdev)
 		if (IS_ERR(cmdq->timer_clk))
 			return dev_err_probe(dev, PTR_ERR(cmdq->timer_clk),
 					     "failed to get gce-timer clock\n");
+
+		cmdq->spm = syscon_regmap_lookup_by_phandle(dev->of_node,
+							    "mediatek,scpsys");
+		if (IS_ERR(cmdq->spm))
+			return dev_err_probe(dev, PTR_ERR(cmdq->spm),
+					     "failed to get SPM syscon\n");
 	}
 
 	dma_set_coherent_mask(dev,
@@ -943,6 +1025,8 @@ static int cmdq_probe(struct platform_device *pdev)
 static const struct dev_pm_ops cmdq_pm_ops = {
 	.suspend = cmdq_suspend,
 	.resume = cmdq_resume,
+	.suspend_noirq = cmdq_suspend_noirq,
+	.resume_early = cmdq_resume_early,
 	SET_RUNTIME_PM_OPS(cmdq_runtime_suspend,
 			   cmdq_runtime_resume, NULL)
 };
@@ -973,6 +1057,7 @@ static const struct gce_plat gce_plat_mt6878 = {
 	.power_up_init = true,
 	.default_tokens = gce_mt6878_default_tokens,
 	.num_default_tokens = ARRAY_SIZE(gce_mt6878_default_tokens),
+	.spm_gce_sram = 0xf14,
 };
 
 static const struct gce_plat gce_plat_mt8173 = {
