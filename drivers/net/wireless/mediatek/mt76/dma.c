@@ -4,9 +4,19 @@
  */
 
 #include <linux/dma-mapping.h>
+#include <linux/dmapool.h>
 #include "mt76.h"
 #include "dma.h"
 #include "mt76_connac.h"
+
+/* txwi buffer in bounce mode: txwi, struct mt76_txwi_cache, frame data */
+#define MT_DMA_BOUNCE_TXWI_SIZE		4096
+
+static int mt76_dma_bounce_txwi_data(struct mt76_dev *dev)
+{
+	return L1_CACHE_ALIGN(dev->drv->txwi_size +
+			      sizeof(struct mt76_txwi_cache));
+}
 
 static struct mt76_txwi_cache *
 mt76_alloc_txwi(struct mt76_dev *dev)
@@ -15,6 +25,14 @@ mt76_alloc_txwi(struct mt76_dev *dev)
 	dma_addr_t addr;
 	u8 *txwi;
 	int size;
+
+	if (mt76_dma_bounce(dev)) {
+		txwi = dma_pool_zalloc(dev->txwi_pool, GFP_ATOMIC, &addr);
+		if (!txwi)
+			return NULL;
+
+		goto out;
+	}
 
 	size = L1_CACHE_ALIGN(dev->drv->txwi_size + sizeof(*t));
 	txwi = kzalloc(size, GFP_ATOMIC);
@@ -28,6 +46,7 @@ mt76_alloc_txwi(struct mt76_dev *dev)
 		return NULL;
 	}
 
+out:
 	t = (struct mt76_txwi_cache *)(txwi + dev->drv->txwi_size);
 	t->dma_addr = addr;
 
@@ -133,6 +152,12 @@ mt76_free_pending_txwi(struct mt76_dev *dev)
 
 	local_bh_disable();
 	while ((t = __mt76_get_txwi(dev)) != NULL) {
+		if (mt76_dma_bounce(dev)) {
+			dma_pool_free(dev->txwi_pool, mt76_get_txwi_ptr(dev, t),
+				      t->dma_addr);
+			continue;
+		}
+
 		dma_unmap_single(dev->dma_dev, t->dma_addr, dev->drv->txwi_size,
 				 DMA_TO_DEVICE);
 		kfree(mt76_get_txwi_ptr(dev, t));
@@ -536,6 +561,14 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 		mt76_put_rxwi(dev, t);
 		if (drop)
 			*drop |= !!(buf1 & MT_DMA_CTL_WO_DROP);
+	} else if (q->bounce) {
+		/* read the data only after the done bit of the descriptor */
+		dma_rmb();
+		if (len)
+			memcpy(buf + q->buf_offset,
+			       q->bounce + idx * q->buf_size + q->buf_offset,
+			       min_t(int, *len, SKB_WITH_OVERHEAD(q->buf_size) -
+						q->buf_offset));
 	} else {
 		dma_sync_single_for_cpu(dev->dma_dev, e->dma_addr[0],
 				SKB_WITH_OVERHEAD(q->buf_size),
@@ -604,6 +637,40 @@ done:
 }
 
 static int
+mt76_dma_tx_queue_skb_raw_bounce(struct mt76_dev *dev, struct mt76_queue *q,
+				 struct sk_buff *skb, u32 tx_info)
+{
+	struct mt76_queue_buf buf = {
+		.len = skb->len,
+		.skip_unmap = true,
+	};
+	int ret = -ENOMEM;
+
+	if (!q->bounce || skb->len > q->buf_size) {
+		ret = -EINVAL;
+		goto error;
+	}
+
+	spin_lock_bh(&q->lock);
+	if (q->queued + 1 >= q->ndesc - 1) {
+		spin_unlock_bh(&q->lock);
+		goto error;
+	}
+
+	memcpy(q->bounce + q->head * q->buf_size, skb->data, skb->len);
+	buf.addr = q->bounce_dma + q->head * q->buf_size;
+	mt76_dma_add_buf(dev, q, &buf, 1, tx_info, skb, NULL);
+	mt76_dma_kick_queue(dev, q);
+	spin_unlock_bh(&q->lock);
+
+	return 0;
+
+error:
+	dev_kfree_skb(skb);
+	return ret;
+}
+
+static int
 mt76_dma_tx_queue_skb_raw(struct mt76_dev *dev, struct mt76_queue *q,
 			  struct sk_buff *skb, u32 tx_info)
 {
@@ -612,6 +679,9 @@ mt76_dma_tx_queue_skb_raw(struct mt76_dev *dev, struct mt76_queue *q,
 
 	if (test_bit(MT76_MCU_RESET, &dev->phy.state))
 		goto error;
+
+	if (mt76_dma_bounce(dev))
+		return mt76_dma_tx_queue_skb_raw_bounce(dev, q, skb, tx_info);
 
 	if (q->queued + 1 >= q->ndesc - 1)
 		goto error;
@@ -673,6 +743,36 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
 	skb->prev = skb->next = NULL;
 	if (dev->drv->drv_flags & MT_DRV_TX_ALIGNED4_SKBS)
 		mt76_insert_hdr_pad(skb);
+
+	if (mt76_dma_bounce(dev)) {
+		int data = mt76_dma_bounce_txwi_data(dev);
+
+		if (skb->len > MT_DMA_BOUNCE_TXWI_SIZE - data) {
+			ret = -EINVAL;
+			goto free;
+		}
+
+		skb_copy_bits(skb, 0, txwi + data, skb->len);
+		tx_info.buf[n].addr = t->dma_addr;
+		tx_info.buf[n++].len = dev->drv->txwi_size;
+		tx_info.buf[n].addr = t->dma_addr + data;
+		tx_info.buf[n].skip_unmap = true;
+		tx_info.buf[n++].len = skb->len;
+		tx_info.nbuf = n;
+
+		if (q->queued + (tx_info.nbuf + 1) / 2 >= q->ndesc - 1) {
+			ret = -ENOMEM;
+			goto free;
+		}
+
+		ret = dev->drv->tx_prepare_skb(dev, txwi, qid, wcid, sta,
+					       &tx_info);
+		if (ret < 0)
+			goto free;
+
+		return mt76_dma_add_buf(dev, q, tx_info.buf, tx_info.nbuf,
+					tx_info.info, tx_info.skb, t);
+	}
 
 	len = skb_headlen(skb);
 	addr = dma_map_single(dev->dma_dev, skb->data, len, DMA_TO_DEVICE);
@@ -768,8 +868,12 @@ mt76_dma_rx_fill_buf(struct mt76_dev *dev, struct mt76_queue *q,
 		if (!buf)
 			break;
 
-		qbuf.addr = page_pool_get_dma_addr(virt_to_head_page(buf)) +
-			    offset + q->buf_offset;
+		if (q->bounce)
+			qbuf.addr = q->bounce_dma + q->head * q->buf_size +
+				    q->buf_offset;
+		else
+			qbuf.addr = page_pool_get_dma_addr(virt_to_head_page(buf)) +
+				    offset + q->buf_offset;
 done:
 		qbuf.len = len - q->buf_offset;
 		qbuf.skip_unmap = false;
@@ -827,6 +931,14 @@ mt76_dma_alloc_queue(struct mt76_dev *dev, struct mt76_queue *q,
 				      &q->desc_dma, GFP_KERNEL);
 	if (!q->desc)
 		return -ENOMEM;
+
+	if (mt76_dma_bounce(dev) && bufsize) {
+		q->bounce = dmam_alloc_coherent(dev->dma_dev,
+						q->ndesc * bufsize,
+						&q->bounce_dma, GFP_KERNEL);
+		if (!q->bounce)
+			return -ENOMEM;
+	}
 
 	mt76_dma_queue_magic_cnt_init(dev, q);
 	size = q->ndesc * sizeof(*q->entry);
@@ -1110,6 +1222,14 @@ mt76_dma_init(struct mt76_dev *dev,
 {
 	struct mt76_dev **priv;
 	int i;
+
+	if (mt76_dma_bounce(dev) && !dev->txwi_pool) {
+		dev->txwi_pool = dmam_pool_create("mt76_txwi", dev->dma_dev,
+						  MT_DMA_BOUNCE_TXWI_SIZE,
+						  L1_CACHE_BYTES, 0);
+		if (!dev->txwi_pool)
+			return -ENOMEM;
+	}
 
 	dev->napi_dev = alloc_netdev_dummy(sizeof(struct mt76_dev *));
 	if (!dev->napi_dev)

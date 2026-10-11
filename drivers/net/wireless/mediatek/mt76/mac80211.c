@@ -642,11 +642,15 @@ int mt76_create_page_pool(struct mt76_dev *dev, struct mt76_queue *q)
 	}
 
 	if (mt76_is_mmio(dev)) {
-		/* rely on page_pool for DMA mapping */
-		pp_params.flags |= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV;
-		pp_params.dma_dir = DMA_FROM_DEVICE;
-		pp_params.max_len = PAGE_SIZE;
-		pp_params.offset = 0;
+		/* rely on page_pool for DMA mapping, unless frames are copied
+		 * from bounce buffers
+		 */
+		if (!mt76_dma_bounce(dev)) {
+			pp_params.flags |= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV;
+			pp_params.dma_dir = DMA_FROM_DEVICE;
+			pp_params.max_len = PAGE_SIZE;
+			pp_params.offset = 0;
+		}
 		/* NAPI is available just for rx queues */
 		if (idx >= 0 && idx < ARRAY_SIZE(dev->napi))
 			pp_params.napi = &dev->napi[idx];

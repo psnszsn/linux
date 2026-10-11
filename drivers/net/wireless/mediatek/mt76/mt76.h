@@ -265,6 +265,9 @@ struct mt76_queue {
 	dma_addr_t desc_dma;
 	struct sk_buff *rx_head;
 	struct page_pool *page_pool;
+
+	void *bounce;
+	dma_addr_t bounce_dma;
 };
 
 struct mt76_mcu_ops {
@@ -539,6 +542,12 @@ struct mt76_hw_cap {
 #define MT_DRV_HW_MGMT_TXQ		BIT(4)
 #define MT_DRV_AMSDU_OFFLOAD		BIT(5)
 #define MT_DRV_IGNORE_TXS_FAILED	BIT(6)
+/*
+ * The device can only reach a dedicated coherent memory pool: frames are
+ * copied through per-descriptor bounce buffers (rx and raw tx queues
+ * allocated with a buffer size) and txwi buffers taken from the pool.
+ */
+#define MT_DRV_DMA_BOUNCE		BIT(7)
 
 struct mt76_driver_ops {
 	u32 drv_flags;
@@ -954,6 +963,7 @@ struct mt76_dev {
 
 	struct list_head txwi_cache;
 	struct list_head rxwi_cache;
+	struct dma_pool *txwi_pool;
 	struct mt76_queue *q_mcu[__MT_MCUQ_MAX];
 	struct mt76_queue q_rx[__MT_RXQ_MAX];
 	const struct mt76_queue_ops *queue_ops;
@@ -1396,6 +1406,11 @@ static inline u8 *
 mt76_get_txwi_ptr(struct mt76_dev *dev, struct mt76_txwi_cache *t)
 {
 	return (u8 *)t - dev->drv->txwi_size;
+}
+
+static inline bool mt76_dma_bounce(struct mt76_dev *dev)
+{
+	return dev->drv->drv_flags & MT_DRV_DMA_BOUNCE;
 }
 
 /* increment with wrap-around */
