@@ -519,19 +519,29 @@ static void cmdq_mbox_shutdown(struct mbox_chan *chan)
 	struct cmdq *cmdq = dev_get_drvdata(chan->mbox->dev);
 	struct cmdq_task *task, *tmp;
 	unsigned long flags;
+	bool powered;
 
-	WARN_ON(pm_runtime_get_sync(cmdq->mbox.dev) < 0);
+	/*
+	 * Without power the GCE registers cannot be accessed: then only
+	 * complete the queued tasks, leaving the thread as it is.
+	 */
+	powered = pm_runtime_resume_and_get(cmdq->mbox.dev) >= 0;
+	if (!powered)
+		dev_err(cmdq->mbox.dev, "cannot resume GCE to shut down thread 0x%x\n",
+			(u32)(thread->base - cmdq->base));
 
 	spin_lock_irqsave(&thread->chan->lock, flags);
 	if (list_empty(&thread->task_busy_list))
 		goto done;
 
-	WARN_ON(cmdq_thread_suspend(cmdq, thread) < 0);
+	if (powered) {
+		WARN_ON(cmdq_thread_suspend(cmdq, thread) < 0);
 
-	/* make sure executed tasks have success callback */
-	cmdq_thread_irq_handler(cmdq, thread);
-	if (list_empty(&thread->task_busy_list))
-		goto done;
+		/* make sure executed tasks have success callback */
+		cmdq_thread_irq_handler(cmdq, thread);
+		if (list_empty(&thread->task_busy_list))
+			goto done;
+	}
 
 	list_for_each_entry_safe(task, tmp, &thread->task_busy_list,
 				 list_entry) {
@@ -539,7 +549,8 @@ static void cmdq_mbox_shutdown(struct mbox_chan *chan)
 		kfree(task);
 	}
 
-	cmdq_thread_disable(cmdq, thread);
+	if (powered)
+		cmdq_thread_disable(cmdq, thread);
 
 done:
 	/*
@@ -549,6 +560,9 @@ done:
 	 * to do any operation here, only unlock and leave.
 	 */
 	spin_unlock_irqrestore(&thread->chan->lock, flags);
+
+	if (!powered)
+		return;
 
 	pm_runtime_mark_last_busy(cmdq->mbox.dev);
 	pm_runtime_put_autosuspend(cmdq->mbox.dev);
@@ -564,7 +578,7 @@ static int cmdq_mbox_flush(struct mbox_chan *chan, unsigned long timeout)
 	u32 enable;
 	int ret;
 
-	ret = pm_runtime_get_sync(cmdq->mbox.dev);
+	ret = pm_runtime_resume_and_get(cmdq->mbox.dev);
 	if (ret < 0)
 		return ret;
 
@@ -598,16 +612,16 @@ out:
 wait:
 	cmdq_thread_resume(thread);
 	spin_unlock_irqrestore(&thread->chan->lock, flags);
-	if (readl_poll_timeout_atomic(thread->base + CMDQ_THR_ENABLE_TASK,
-				      enable, enable == 0, 1, timeout)) {
+	ret = readl_poll_timeout_atomic(thread->base + CMDQ_THR_ENABLE_TASK,
+					enable, enable == 0, 1, timeout);
+	if (ret) {
 		dev_err(cmdq->mbox.dev, "Fail to wait GCE thread 0x%x done\n",
 			(u32)(thread->base - cmdq->base));
-
-		return -EFAULT;
+		ret = -EFAULT;
 	}
 	pm_runtime_mark_last_busy(cmdq->mbox.dev);
 	pm_runtime_put_autosuspend(cmdq->mbox.dev);
-	return 0;
+	return ret;
 }
 
 static const struct mbox_chan_ops cmdq_mbox_chan_ops = {
