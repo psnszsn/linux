@@ -50,6 +50,9 @@ struct mtk_mmsys_driver_data {
 	u16 max_width;
 	u16 min_width;
 	u16 min_height;
+
+	/* pitch alignment of dumb buffers in bytes, 0 for none */
+	u16 dumb_pitch_align;
 };
 
 struct mtk_drm_private {

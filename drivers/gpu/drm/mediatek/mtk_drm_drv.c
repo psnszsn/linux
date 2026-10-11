@@ -17,6 +17,7 @@
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
+#include <drm/drm_dumb_buffers.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_gem.h>
@@ -600,10 +601,28 @@ static void mtk_drm_kms_deinit(struct drm_device *drm)
 
 DEFINE_DRM_GEM_FOPS(mtk_drm_fops);
 
+/*
+ * Some OVLs fetch each line in fixed-size units: a pitch that is not a
+ * multiple of that size is read as if it was rounded up, which shears the
+ * image.
+ */
+static int mtk_gem_dumb_create(struct drm_file *file_priv, struct drm_device *dev,
+			       struct drm_mode_create_dumb *args)
+{
+	struct mtk_drm_private *priv = dev->dev_private;
+	int ret;
+
+	ret = drm_mode_size_dumb(dev, args, priv->data->dumb_pitch_align, 0);
+	if (ret)
+		return ret;
+
+	return drm_gem_dma_dumb_create_internal(file_priv, dev, args);
+}
+
 static const struct drm_driver mtk_drm_driver = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC,
 
-	DRM_GEM_DMA_DRIVER_OPS,
+	DRM_GEM_DMA_DRIVER_OPS_WITH_DUMB_CREATE(mtk_gem_dumb_create),
 	DRM_FBDEV_DMA_DRIVER_OPS,
 
 	.fops = &mtk_drm_fops,
