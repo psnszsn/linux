@@ -632,13 +632,10 @@ int mt7921_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
 				 &data, sizeof(data), false);
 }
 
-int mt7921_run_firmware(struct mt792x_dev *dev)
+/* set up the firmware once it is running */
+int mt7921_mcu_fw_init(struct mt792x_dev *dev)
 {
 	int err;
-
-	err = mt792x_load_firmware(dev);
-	if (err)
-		return err;
 
 	err = mt7921_mcu_get_nic_capability(&dev->phy);
 	if (err)
@@ -650,6 +647,18 @@ int mt7921_run_firmware(struct mt792x_dev *dev)
 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
 
 	return mt7921_mcu_fw_log_2_host(dev, 1);
+}
+EXPORT_SYMBOL_GPL(mt7921_mcu_fw_init);
+
+int mt7921_run_firmware(struct mt792x_dev *dev)
+{
+	int err;
+
+	err = mt792x_load_firmware(dev);
+	if (err)
+		return err;
+
+	return mt7921_mcu_fw_init(dev);
 }
 EXPORT_SYMBOL_GPL(mt7921_run_firmware);
 
