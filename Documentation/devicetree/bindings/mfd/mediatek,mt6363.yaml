@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6363.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6363 SPMI PMIC
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The MT6363 is a power management IC connected to the SoC over SPMI. It
+  collects the interrupts of its functions (keys, regulators, ...) and
+  reports them to the SPMI controller with RCS messages, which the
+  controller turns into one interrupt per SPMI slave. The PMIC in turn acts
+  as the interrupt controller for its functions.
+
+properties:
+  compatible:
+    const: mediatek,mt6363
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: RCS interrupt of this slave from the SPMI controller
+
+  interrupt-controller: true
+
+  "#interrupt-cells":
+    const: 2
+
+  "#address-cells":
+    const: 0
+
+  keys:
+    $ref: /schemas/input/mediatek,pmic-keys.yaml#
+
+  regulators:
+    type: object
+    description:
+      Constraints for the PMIC regulators that are controlled by the
+      connectivity subsystem driver.
+    additionalProperties: true
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - interrupt-controller
+  - "#interrupt-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/input/input.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@4 {
+            compatible = "mediatek,mt6363";
+            reg = <0x4 SPMI_USID>;
+            interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
+            interrupt-controller;
+            #interrupt-cells = <2>;
+            #address-cells = <0>;
+
+            keys {
+                compatible = "mediatek,mt6363-keys";
+
+                power {
+                    linux,keycodes = <KEY_POWER>;
+                    wakeup-source;
+                };
+
+                home {
+                    linux,keycodes = <KEY_HOMEPAGE>;
+                };
+            };
+        };
+    };
+...
