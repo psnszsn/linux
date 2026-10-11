@@ -492,11 +492,10 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 		u32 val = mtk_spmi_readl(arb, pbus, i);
 
 		while (val) {
-			u8 bit = __ffs(val);
-			u8 bank = bit / 7;
+			u8 bank = __ffs(val) / BITS_PER_BYTE;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
 
-			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+			val &= ~(PMIF_RCS_IRQ_MASK << (BITS_PER_BYTE * bank));
 
 			/* Check if IRQs for this SID are enabled */
 			if (!(pbus->irq_en & BIT(sid)))
