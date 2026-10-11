@@ -2,6 +2,8 @@
 //
 // Copyright (c) 2018 MediaTek Inc.
 
+#include <linux/arm-smccc.h>
+#include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/clk-provider.h>
@@ -18,6 +20,7 @@
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox/mtk-cmdq-mailbox.h>
 #include <linux/of.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #define CMDQ_MBOX_AUTOSUSPEND_DELAY_MS	100
 
@@ -40,9 +43,14 @@
 #define CMDQ_THR_WAIT_TOKEN		0x30
 #define CMDQ_THR_PRIORITY		0x40
 
+#define GCE_BUS_GCTL			0x40
+#define GCE_BUS_ULTRA_EN			BIT(0)
 #define GCE_GCTL_VALUE			0x48
 #define GCE_CTRL_BY_SW				GENMASK(2, 0)
 #define GCE_DDR_EN				GENMASK(18, 16)
+
+#define CMDQ_TPR_MASK			0xd0
+#define CMDQ_TPR_EN				BIT(31)
 
 #define GCE_VM_ID_MAP(n)		(0x5018 + (n) / 10 * 4)
 #define GCE_VM_ID_MAP_THR_FLD_SHIFT(n)		((n) % 10 * 3)
@@ -65,6 +73,11 @@
 
 #define CMDQ_JUMP_BY_OFFSET		0x10000000
 #define CMDQ_JUMP_BY_PA			0x10000001
+
+/* GCE service of the MediaTek TF-A */
+#define MTK_SIP_CMDQ_CONTROL		MTK_SIP_SMC_CMD(0x518)
+#define CMDQ_SMC_PREBUILT_ENABLE		3
+#define CMDQ_SMC_MMUEN_SET_DEVAPC_DISABLE	7
 
 struct cmdq_thread {
 	struct mbox_chan	*chan;
@@ -89,7 +102,9 @@ struct cmdq {
 	const struct gce_plat	*pdata;
 	struct cmdq_thread	*thread;
 	struct clk_bulk_data	*clocks;
+	struct clk		*timer_clk;
 	bool			suspended;
+	bool			powered;
 };
 
 struct gce_plat {
@@ -102,6 +117,16 @@ struct gce_plat {
 	u32 gce_num;
 	/* threads driven by the secure world: never handed out, IRQs ignored */
 	u32 secure_threads;
+	/* GCTL sub-fields set for SW control and DDR enable; 0 means all */
+	u8 gctl_sel;
+	/*
+	 * Fully initialize the GCE (with its TF-A state) each time it is
+	 * powered up, and keep it powered while runtime suspended.
+	 */
+	bool power_up_init;
+	/* events set to 1 by that initialization; all others are cleared */
+	const u16 *default_tokens;
+	u8 num_default_tokens;
 };
 
 static inline u32 cmdq_convert_gce_addr(dma_addr_t addr, const struct gce_plat *pdata)
@@ -174,15 +199,100 @@ static void cmdq_vm_init(struct cmdq *cmdq)
 
 static void cmdq_gctl_value_toggle(struct cmdq *cmdq, bool ddr_enable)
 {
-	u32 val = cmdq->pdata->control_by_sw ? GCE_CTRL_BY_SW : 0;
+	u32 sel = cmdq->pdata->gctl_sel ?: GENMASK(2, 0);
+	u32 val = cmdq->pdata->control_by_sw ? FIELD_PREP(GCE_CTRL_BY_SW, sel) : 0;
 
 	if (!cmdq->pdata->control_by_sw && !cmdq->pdata->sw_ddr_en)
 		return;
 
 	if (cmdq->pdata->sw_ddr_en && ddr_enable)
-		val |= GCE_DDR_EN;
+		val |= FIELD_PREP(GCE_DDR_EN, sel);
 
 	writel(val, cmdq->base + GCE_GCTL_VALUE);
+}
+
+static int cmdq_sip_control(struct cmdq *cmdq, u32 request)
+{
+	struct arm_smccc_res res;
+
+	/* The third argument is the GCE hardware ID: 0 for the display GCE. */
+	arm_smccc_smc(MTK_SIP_CMDQ_CONTROL, request, 0, 0, 0, 0, 0, 0, &res);
+	if (res.a0) {
+		dev_err(cmdq->mbox.dev, "TF-A GCE request %u failed: %#lx\n",
+			request, res.a0);
+		return -EIO;
+	}
+
+	return 0;
+}
+
+/* Set the thread slot cycles and clear every event. */
+static void cmdq_init_slots_events(struct cmdq *cmdq)
+{
+	int i;
+
+	writel(CMDQ_THR_ACTIVE_SLOT_CYCLES, cmdq->base + CMDQ_THR_SLOT_CYCLES);
+	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
+		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
+}
+
+/* Called with the clocks on and the GCTL value set. */
+static int cmdq_hw_init(struct cmdq *cmdq)
+{
+	const struct gce_plat *pdata = cmdq->pdata;
+	int i, ret;
+
+	/* The MMU enable and DEVAPC bits of the GCE are secure registers. */
+	ret = cmdq_sip_control(cmdq, CMDQ_SMC_MMUEN_SET_DEVAPC_DISABLE);
+	if (ret)
+		return ret;
+
+	writel(readl(cmdq->base + GCE_BUS_GCTL) | GCE_BUS_ULTRA_EN,
+	       cmdq->base + GCE_BUS_GCTL);
+	writel(CMDQ_TPR_EN, cmdq->base + CMDQ_TPR_MASK);
+
+	cmdq_init_slots_events(cmdq);
+	for (i = 0; i < pdata->num_default_tokens; i++)
+		writel(pdata->default_tokens[i] | CMDQ_WFE_UPDATE_VALUE,
+		       cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
+
+	/* Let TF-A set up its own packets (prebuilt instructions). */
+	return cmdq_sip_control(cmdq, CMDQ_SMC_PREBUILT_ENABLE);
+}
+
+static void cmdq_power_down(struct cmdq *cmdq)
+{
+	WRITE_ONCE(cmdq->powered, false);
+	writel(0, cmdq->base + CMDQ_TPR_MASK);
+	writel(0, cmdq->base + GCE_GCTL_VALUE);
+	clk_disable_unprepare(cmdq->timer_clk);
+	clk_bulk_disable_unprepare(cmdq->pdata->gce_num, cmdq->clocks);
+}
+
+static int cmdq_power_up(struct cmdq *cmdq)
+{
+	int ret;
+
+	ret = clk_bulk_prepare_enable(cmdq->pdata->gce_num, cmdq->clocks);
+	if (ret)
+		return ret;
+
+	ret = clk_prepare_enable(cmdq->timer_clk);
+	if (ret) {
+		clk_bulk_disable_unprepare(cmdq->pdata->gce_num, cmdq->clocks);
+		return ret;
+	}
+
+	cmdq_gctl_value_toggle(cmdq, true);
+
+	ret = cmdq_hw_init(cmdq);
+	if (ret) {
+		cmdq_power_down(cmdq);
+		return ret;
+	}
+
+	WRITE_ONCE(cmdq->powered, true);
+	return 0;
 }
 
 static int cmdq_thread_suspend(struct cmdq *cmdq, struct cmdq_thread *thread)
@@ -212,16 +322,11 @@ static void cmdq_thread_resume(struct cmdq_thread *thread)
 
 static void cmdq_init(struct cmdq *cmdq)
 {
-	int i;
-
 	WARN_ON(clk_bulk_enable(cmdq->pdata->gce_num, cmdq->clocks));
 
 	cmdq_vm_init(cmdq);
 	cmdq_gctl_value_toggle(cmdq, true);
-
-	writel(CMDQ_THR_ACTIVE_SLOT_CYCLES, cmdq->base + CMDQ_THR_SLOT_CYCLES);
-	for (i = 0; i <= CMDQ_MAX_EVENT; i++)
-		writel(i, cmdq->base + CMDQ_SYNC_TOKEN_UPDATE);
+	cmdq_init_slots_events(cmdq);
 	clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
 }
 
@@ -364,6 +469,10 @@ static irqreturn_t cmdq_irq_handler(int irq, void *dev)
 	unsigned long irq_status, flags = 0L;
 	int bit;
 
+	/* The registers of an unpowered GCE must not be accessed. */
+	if (cmdq->pdata->power_up_init && !READ_ONCE(cmdq->powered))
+		return IRQ_NONE;
+
 	irq_status = readl(cmdq->base + CMDQ_CURR_IRQ_STATUS) & cmdq->irq_mask;
 	if (!(irq_status ^ cmdq->irq_mask))
 		return IRQ_NONE;
@@ -392,6 +501,9 @@ static int cmdq_runtime_resume(struct device *dev)
 	struct cmdq *cmdq = dev_get_drvdata(dev);
 	int ret;
 
+	if (cmdq->pdata->power_up_init)
+		return cmdq->powered ? 0 : cmdq_power_up(cmdq);
+
 	ret = clk_bulk_enable(cmdq->pdata->gce_num, cmdq->clocks);
 	if (ret)
 		return ret;
@@ -403,6 +515,13 @@ static int cmdq_runtime_resume(struct device *dev)
 static int cmdq_runtime_suspend(struct device *dev)
 {
 	struct cmdq *cmdq = dev_get_drvdata(dev);
+
+	/*
+	 * Powering up clears all events and redoes the TF-A setup, which is
+	 * only needed after MMINFRA lost power: keep the GCE powered.
+	 */
+	if (cmdq->pdata->power_up_init)
+		return 0;
 
 	cmdq_gctl_value_toggle(cmdq, false);
 	clk_bulk_disable(cmdq->pdata->gce_num, cmdq->clocks);
@@ -445,6 +564,12 @@ static int cmdq_resume(struct device *dev)
 static void cmdq_remove(struct platform_device *pdev)
 {
 	struct cmdq *cmdq = platform_get_drvdata(pdev);
+
+	if (cmdq->pdata->power_up_init) {
+		if (cmdq->powered)
+			cmdq_power_down(cmdq);
+		return;
+	}
 
 	if (!IS_ENABLED(CONFIG_PM))
 		cmdq_runtime_suspend(&pdev->dev);
@@ -741,6 +866,13 @@ static int cmdq_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 
+	if (cmdq->pdata->power_up_init) {
+		cmdq->timer_clk = devm_clk_get_optional(dev, "gce-timer");
+		if (IS_ERR(cmdq->timer_clk))
+			return dev_err_probe(dev, PTR_ERR(cmdq->timer_clk),
+					     "failed to get gce-timer clock\n");
+	}
+
 	dma_set_coherent_mask(dev,
 			      DMA_BIT_MASK(sizeof(u32) * BITS_PER_BYTE + cmdq->pdata->shift));
 
@@ -772,9 +904,11 @@ static int cmdq_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, cmdq);
 
-	WARN_ON(clk_bulk_prepare(cmdq->pdata->gce_num, cmdq->clocks));
-
-	cmdq_init(cmdq);
+	/* Otherwise the GCE is initialized when it is powered up. */
+	if (!cmdq->pdata->power_up_init) {
+		WARN_ON(clk_bulk_prepare(cmdq->pdata->gce_num, cmdq->clocks));
+		cmdq_init(cmdq);
+	}
 
 	err = devm_request_irq(dev, cmdq->irq, cmdq_irq_handler, IRQF_SHARED,
 			       "mtk_cmdq", cmdq);
@@ -818,6 +952,27 @@ static const struct gce_plat gce_plat_mt6779 = {
 	.shift = 3,
 	.control_by_sw = false,
 	.gce_num = 1
+};
+
+static const u16 gce_mt6878_default_tokens[] = {
+	700, 701, 702, 703, 704,	/* GPR_SET_0..4 */
+	710, 711,			/* RESOURCE_WROT0, RESOURCE_WROT1 */
+	682, 685, 688, 691,		/* PREBUILT_{MDP,MML,VFMT,DISP}_LOCK */
+};
+
+static const struct gce_plat gce_plat_mt6878 = {
+	.thread_nr = 32,
+	.shift = 3,
+	.mminfra_offset = SZ_1G,
+	.control_by_sw = true,
+	.sw_ddr_en = true,
+	.gce_num = 1,
+	/* TF-A runs its display packet on thread 29 */
+	.secure_threads = BIT(29),
+	.gctl_sel = BIT(1),
+	.power_up_init = true,
+	.default_tokens = gce_mt6878_default_tokens,
+	.num_default_tokens = ARRAY_SIZE(gce_mt6878_default_tokens),
 };
 
 static const struct gce_plat gce_plat_mt8173 = {
@@ -875,6 +1030,7 @@ static const struct gce_plat gce_plat_mt8196 = {
 
 static const struct of_device_id cmdq_of_ids[] = {
 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
+	{.compatible = "mediatek,mt6878-gce", .data = (void *)&gce_plat_mt6878},
 	{.compatible = "mediatek,mt8173-gce", .data = (void *)&gce_plat_mt8173},
 	{.compatible = "mediatek,mt8183-gce", .data = (void *)&gce_plat_mt8183},
 	{.compatible = "mediatek,mt8186-gce", .data = (void *)&gce_plat_mt8186},
