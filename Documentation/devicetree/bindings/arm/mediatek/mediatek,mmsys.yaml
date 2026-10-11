@@ -27,6 +27,7 @@ properties:
               - mediatek,mt6779-mmsys
               - mediatek,mt6795-mmsys
               - mediatek,mt6797-mmsys
+              - mediatek,mt6878-mmsys
               - mediatek,mt8167-mmsys
               - mediatek,mt8173-mmsys
               - mediatek,mt8183-mmsys
@@ -67,6 +68,16 @@ properties:
       A phandle and PM domain specifier as defined by bindings
       of the power controller specified by phandle. See
       Documentation/devicetree/bindings/power/power-domain.yaml for details.
+
+  clocks:
+    items:
+      - description: Display APB bus clock
+      - description: 26 MHz display reference clock
+
+  clock-names:
+    items:
+      - const: apb
+      - const: 26m
 
   mboxes:
     description:
@@ -124,7 +135,29 @@ properties:
 required:
   - compatible
   - reg
-  - "#clock-cells"
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6878-mmsys
+    then:
+      description:
+        The MT6878 display clock gates are provided by a separate clock
+        controller; the mmsys keeps its bus clocks enabled.
+      properties:
+        "#clock-cells": false
+      required:
+        - clocks
+        - clock-names
+        - power-domains
+    else:
+      properties:
+        clocks: false
+        clock-names: false
+      required:
+        - "#clock-cells"
 
 additionalProperties: false
 
@@ -142,4 +175,17 @@ examples:
         mboxes = <&gce 0 CMDQ_THR_PRIO_HIGHEST>,
                  <&gce 1 CMDQ_THR_PRIO_HIGHEST>;
         mediatek,gce-client-reg = <&gce SUBSYS_1400XXXX 0 0x1000>;
+    };
+
+  - |
+    #include <dt-bindings/clock/mediatek,mt6878-clock.h>
+
+    syscon@14000000 {
+        compatible = "mediatek,mt6878-mmsys", "syscon";
+        reg = <0x14000000 0x1000>;
+        power-domains = <&spm 4>;
+        clocks = <&mmsys0 CLK_MM_DISP_APB_BUS>, <&mmsys0 CLK_MM_26M>;
+        clock-names = "apb", "26m";
+        mboxes = <&gce 0 1>;
+        mediatek,gce-client-reg = <&gce 1 0 0x1000>;
     };
