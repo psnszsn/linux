@@ -16587,6 +16587,14 @@ F:	include/dt-bindings/reset/mediatek,mt6735-mfgcfg.h
 F:	include/dt-bindings/reset/mediatek,mt6735-pericfg.h
 F:	include/dt-bindings/reset/mediatek,mt6735-vdecsys.h
 
+MEDIATEK MT6878 CCCI MODEM DRIVER
+M:	Vlad Panazan <git@praznet.com>
+L:	netdev@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/net/mediatek,mt6878-ccci.yaml
+F:	Documentation/networking/device_drivers/wwan/mtk_ccci.rst
+F:	drivers/net/wwan/mtk_ccci/
+
 MEDIATEK MT76 WIRELESS LAN DRIVER
 M:	Felix Fietkau <nbd@nbd.name>
 M:	Lorenzo Bianconi <lorenzo@kernel.org>
