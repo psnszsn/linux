@@ -650,6 +650,10 @@ int mt7921_mcu_fw_init(struct mt792x_dev *dev)
 		return err;
 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
 
+	/* the legacy firmware logs to its memory, it takes basic settings */
+	if (mt7921_legacy_mcu(dev))
+		return mt7921_mcu_legacy_init(dev);
+
 	return mt7921_mcu_fw_log_2_host(dev, 1);
 }
 EXPORT_SYMBOL_GPL(mt7921_mcu_fw_init);

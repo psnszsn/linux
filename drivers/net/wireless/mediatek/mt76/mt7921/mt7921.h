@@ -216,6 +216,7 @@ int mt7921_register_device(struct mt792x_dev *dev);
 void mt7921_unregister_device(struct mt792x_dev *dev);
 int mt7921_run_firmware(struct mt792x_dev *dev);
 int mt7921_mcu_fw_init(struct mt792x_dev *dev);
+int mt7921_mcu_legacy_init(struct mt792x_dev *dev);
 int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			      bool enable);
 int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,

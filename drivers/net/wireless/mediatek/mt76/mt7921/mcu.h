@@ -35,7 +35,9 @@ struct mt7921_mcu_tx_done_event {
 
 /* commands of the legacy firmware */
 enum {
+	MCU_CE_CMD_BASIC_CONFIG = 0x02,
 	MCU_CE_CMD_BSS_ACTIVATE_CTRL = 0x11,
+	MCU_CE_CMD_SET_DBDC_PARMS = 0x28,
 };
 
 /* ext event table */

@@ -56,6 +56,56 @@ int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 }
 
 /*
+ * Basic settings: receive checksum offload for IP, TCP and UDP, and a single
+ * band: dual band concurrency (DBDC) would also use the second data ring.
+ */
+#define MT7921_LEGACY_CSUM_IP		BIT(0)
+#define MT7921_LEGACY_CSUM_UDP		BIT(1)
+#define MT7921_LEGACY_CSUM_TCP		BIT(2)
+#define MT7921_LEGACY_CSUM_ALL		(MT7921_LEGACY_CSUM_IP |	\
+					 MT7921_LEGACY_CSUM_UDP |	\
+					 MT7921_LEGACY_CSUM_TCP)
+
+int mt7921_mcu_legacy_init(struct mt792x_dev *dev)
+{
+	struct {
+		u8 native_80211;
+		u8 assert_path;
+		u8 debug_level;
+		u8 rsv0;
+		__le16 rx_csum;
+		__le16 tx_csum;
+		u8 segment;
+		u8 rsv1[3];
+	} __packed basic = {
+		.rx_csum = cpu_to_le16(MT7921_LEGACY_CSUM_ALL),
+		.tx_csum = cpu_to_le16(MT7921_LEGACY_CSUM_ALL),
+	};
+	struct {
+		u8 enable;
+		u8 wmm_band_bitmap;
+		u8 update_next_ch;
+		u8 rsv0;
+		u8 version;
+		u8 aa_mode;
+		__le16 len;
+		u8 rsv1[28];
+	} __packed dbdc = {
+		.version = 1,
+		.len = cpu_to_le16(sizeof(dbdc)),
+	};
+	int ret;
+
+	ret = mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(BASIC_CONFIG), &basic,
+				sizeof(basic), false);
+	if (ret)
+		return ret;
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_DBDC_PARMS), &dbdc,
+				 sizeof(dbdc), false);
+}
+
+/*
  * Scan request: like struct mt76_connac_hw_scan_req, but the extended SSIDs
  * are 32-bit aligned and the tail is longer.
  */
