@@ -861,6 +861,7 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
 	struct irq_domain *domain;
 	struct irq_fwspec fwspec;
 	struct spmi_device *sdev;
+	u32 irq_cells;
 	int i, ret, val;
 
 	config.regmap = mt6363_spmi_register_regmap(dev);
@@ -881,18 +882,33 @@ static int mt6363_regulator_probe(struct platform_device *pdev)
 	if (!interrupt_parent)
 		return dev_err_probe(dev, -EINVAL, "Cannot find IRQ parent\n");
 
+	ret = of_property_read_u32(interrupt_parent, "#interrupt-cells", &irq_cells);
 	domain = irq_find_host(interrupt_parent);
 	of_node_put(interrupt_parent);
+	if (ret)
+		return dev_err_probe(dev, ret, "Cannot get IRQ parent cells\n");
+	if (!domain)
+		return dev_err_probe(dev, -EPROBE_DEFER, "IRQ parent not ready\n");
 	fwspec.fwnode = domain->fwnode;
 
-	fwspec.param_count = 3;
-	fwspec.param[0] = sdev->usid;
-	fwspec.param[2] = IRQ_TYPE_LEVEL_HIGH;
+	/*
+	 * The overcurrent interrupts are decoded either by a controller shared
+	 * by all PMICs on the bus (cells: SPMI slave, interrupt, type) or by
+	 * the PMIC device itself (cells: interrupt, type).
+	 */
+	if (irq_cells == 2) {
+		fwspec.param_count = 2;
+		fwspec.param[1] = IRQ_TYPE_LEVEL_HIGH;
+	} else {
+		fwspec.param_count = 3;
+		fwspec.param[0] = sdev->usid;
+		fwspec.param[2] = IRQ_TYPE_LEVEL_HIGH;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(mt6363_regulators); i++) {
 		info = &mt6363_regulators[i];
 
-		fwspec.param[1] = info->hwirq;
+		fwspec.param[fwspec.param_count - 2] = info->hwirq;
 		info->virq = irq_create_fwspec_mapping(&fwspec);
 		if (!info->virq)
 			return dev_err_probe(dev, -EINVAL,
