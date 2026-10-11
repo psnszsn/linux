@@ -91,6 +91,9 @@
 #define HFP_HS_VB_PS_WC		GENMASK(30, 16)
 #define HFP_HS_EN			BIT(31)
 
+#define DSI_CMD_TYPE1_HS	0x6c
+#define CMD_HS_HFP_BLANKING_HS_EN	BIT(16)
+
 #define DSI_CMDQ_SIZE		0x60
 #define CMDQ_SIZE			0x3f
 #define CMDQ_SIZE_SEL		BIT(15)
@@ -150,6 +153,7 @@
 /* CMDQ related bits */
 #define CONFIG				GENMASK(7, 0)
 #define SHORT_PACKET			0
+#define FRAME_PACKET			1
 #define LONG_PACKET			2
 #define BTA				BIT(2)
 #define HSTX				BIT(3)
@@ -192,12 +196,20 @@ struct mtk_dsi_driver_data {
 	const u32 reg_shadow_dbg_off;
 	bool has_shadow_ctl;
 	bool has_size_ctl;
+	/* command-mode panels get TE-paced frames started by software */
+	bool cmd_mode;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
 };
 
 struct mtk_dsi {
 	struct device *dev;
+	/* serialises command-mode frame starts against DCS transfers */
+	struct mutex xfer_lock;
+	/* command mode: called on every panel TE */
+	void (*te_cb)(void *data);
+	void *te_cb_data;
+	int irq;
 	struct mipi_dsi_host host;
 	struct drm_encoder encoder;
 	struct drm_bridge bridge;
@@ -221,10 +233,17 @@ struct mtk_dsi {
 	int refcount;
 	bool enabled;
 	bool lanes_ready;
-	u32 irq_data;
+	atomic_t irq_data;
 	wait_queue_head_t irq_wait_queue;
 	const struct mtk_dsi_driver_data *driver_data;
 };
+
+static void mtk_dsi_wait_for_idle(struct mtk_dsi *dsi);
+
+static bool mtk_dsi_is_cmd_mode(struct mtk_dsi *dsi)
+{
+	return dsi->driver_data->cmd_mode && !(dsi->mode_flags & MIPI_DSI_MODE_VIDEO);
+}
 
 static inline struct mtk_dsi *bridge_to_dsi(struct drm_bridge *b)
 {
@@ -389,6 +408,15 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
 
 	if (dsi->mode_flags & MIPI_DSI_MODE_NO_EOT_PACKET)
 		regval |= DIS_EOT;
+
+	/*
+	 * Command mode: take the panel TE from the external TE pin. TE_RDY
+	 * is then raised on every TE, and a triggered frame transfer only
+	 * starts on TE, so the panel memory is not written while it is
+	 * being scanned out.
+	 */
+	if (mtk_dsi_is_cmd_mode(dsi))
+		regval |= EXT_TE_EN;
 
 	writel(regval, dsi->regs + DSI_TXRX_CTRL);
 }
@@ -607,17 +635,20 @@ static void mtk_dsi_set_interrupt_enable(struct mtk_dsi *dsi)
 {
 	u32 inten = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
 
+	if (mtk_dsi_is_cmd_mode(dsi))
+		inten |= TE_RDY_INT_FLAG;
+
 	writel(inten, dsi->regs + DSI_INTEN);
 }
 
 static void mtk_dsi_irq_data_set(struct mtk_dsi *dsi, u32 irq_bit)
 {
-	dsi->irq_data |= irq_bit;
+	atomic_or(irq_bit, &dsi->irq_data);
 }
 
 static void mtk_dsi_irq_data_clear(struct mtk_dsi *dsi, u32 irq_bit)
 {
-	dsi->irq_data &= ~irq_bit;
+	atomic_andnot(irq_bit, &dsi->irq_data);
 }
 
 static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
@@ -628,7 +659,7 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 	struct drm_device *drm = dsi->bridge.dev;
 
 	ret = wait_event_interruptible_timeout(dsi->irq_wait_queue,
-					       dsi->irq_data & irq_flag,
+					       atomic_read(&dsi->irq_data) & irq_flag,
 					       jiffies);
 	if (ret == 0) {
 		drm_warn(drm, "Wait DSI IRQ(0x%08x) Timeout\n", irq_flag);
@@ -643,10 +674,23 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 {
 	struct mtk_dsi *dsi = dev_id;
-	u32 status, tmp;
+	u32 status, tmp, other;
 	u32 flag = LPRX_RD_RDY_INT_FLAG | CMD_DONE_INT_FLAG | VM_DONE_INT_FLAG;
+	void (*te_cb)(void *data);
 
-	status = readl(dsi->regs + DSI_INTSTA) & flag;
+	status = readl(dsi->regs + DSI_INTSTA);
+	other = status & readl(dsi->regs + DSI_INTEN) & ~flag & GENMASK(15, 0);
+	status &= flag;
+
+	if (other & TE_RDY_INT_FLAG) {
+		te_cb = READ_ONCE(dsi->te_cb);
+		if (te_cb)
+			te_cb(READ_ONCE(dsi->te_cb_data));
+	}
+
+	/* an enabled level source that is not acknowledged keeps firing */
+	if (other)
+		mtk_dsi_mask(dsi, DSI_INTSTA, other, 0);
 
 	if (status) {
 		do {
@@ -769,9 +813,14 @@ static void mtk_dsi_poweroff(struct mtk_dsi *dsi)
 	 * mtk_dsi_start() needs to be called in mtk_output_dsi_enable(),
 	 * after dsi is fully set.
 	 */
+	if (mtk_dsi_is_cmd_mode(dsi))
+		mtk_dsi_wait_for_idle(dsi);
+
 	mtk_dsi_stop(dsi);
 
-	mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
+	/* a command-mode engine never raises VM_DONE */
+	if (!mtk_dsi_is_cmd_mode(dsi))
+		mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
 	mtk_dsi_reset_engine(dsi);
 	mtk_dsi_lane0_ulp_mode_enter(dsi);
 	mtk_dsi_clk_ulp_mode_enter(dsi);
@@ -794,7 +843,16 @@ static void mtk_output_dsi_enable(struct mtk_dsi *dsi)
 		return;
 
 	mtk_dsi_set_mode(dsi);
-	mtk_dsi_start(dsi);
+
+	/*
+	 * Command mode: the panel was initialized with the clock lane in LP
+	 * mode; frames are started by mtk_dsi_ddp_trigger() only, a start
+	 * here would resend the last DCS command.
+	 */
+	if (mtk_dsi_is_cmd_mode(dsi))
+		mtk_dsi_clk_hs_mode(dsi, 1);
+	else
+		mtk_dsi_start(dsi);
 
 	dsi->enabled = true;
 }
@@ -858,7 +916,8 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 		drm_err(drm, "failed to power on dsi\n");
 
 	mtk_dsi_lane_ready(dsi);
-	mtk_dsi_clk_hs_mode(dsi, 1);
+	if (!mtk_dsi_is_cmd_mode(dsi))
+		mtk_dsi_clk_hs_mode(dsi, 1);
 }
 
 static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
@@ -912,6 +971,67 @@ void mtk_dsi_ddp_stop(struct device *dev)
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
 	mtk_dsi_poweroff(dsi);
+}
+
+bool mtk_dsi_ddp_is_cmd_mode(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	return mtk_dsi_is_cmd_mode(dsi);
+}
+
+bool mtk_dsi_ddp_is_busy(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	return readl(dsi->regs + DSI_INTSTA) & DSI_BUSY;
+}
+
+/* Command mode: call the callback on every panel TE, from the DSI interrupt */
+void mtk_dsi_ddp_register_te_cb(struct device *dev, void (*te_cb)(void *),
+				void *te_cb_data)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	WRITE_ONCE(dsi->te_cb_data, te_cb_data);
+	WRITE_ONCE(dsi->te_cb, te_cb);
+}
+
+void mtk_dsi_ddp_unregister_te_cb(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	WRITE_ONCE(dsi->te_cb, NULL);
+	synchronize_irq(dsi->irq);
+	WRITE_ONCE(dsi->te_cb_data, NULL);
+}
+
+/*
+ * Command mode: send one frame. The command queue gets a DCS long write
+ * header for write_memory_start whose payload is the pixel stream; with
+ * EXT_TE_EN the transfer starts on the next panel TE.
+ */
+void mtk_dsi_ddp_trigger(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+	u32 header;
+
+	if (!dsi->enabled || !mtk_dsi_is_cmd_mode(dsi))
+		return;
+
+	header = FIELD_PREP(CONFIG, FRAME_PACKET | HSTX) |
+		 FIELD_PREP(DATA_ID, MIPI_DSI_DCS_LONG_WRITE) |
+		 FIELD_PREP(DATA_0, MIPI_DCS_WRITE_MEMORY_START);
+
+	mutex_lock(&dsi->xfer_lock);
+	mtk_dsi_wait_for_idle(dsi);
+	mtk_dsi_mask(dsi, DSI_CMD_TYPE1_HS, CMD_HS_HFP_BLANKING_HS_EN,
+		     CMD_HS_HFP_BLANKING_HS_EN);
+	writel(header, dsi->regs + dsi->driver_data->reg_cmdq_off);
+	mtk_dsi_mask(dsi, DSI_CMDQ_SIZE, CMDQ_SIZE | CMDQ_SIZE_SEL, 1 | CMDQ_SIZE_SEL);
+	mtk_dsi_start(dsi);
+	writel(0, dsi->regs + DSI_START);
+	mutex_unlock(&dsi->xfer_lock);
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
@@ -1134,6 +1254,8 @@ static ssize_t mtk_dsi_host_transfer(struct mipi_dsi_host *host,
 	u32 dsi_mode;
 	int ret, i;
 
+	guard(mutex)(&dsi->xfer_lock);
+
 	dsi_mode = readl(dsi->regs + DSI_MODE_CTRL);
 	if (dsi_mode & MODE) {
 		mtk_dsi_stop(dsi);
@@ -1242,8 +1364,12 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 	dsi->host.ops = &mtk_dsi_ops;
 	dsi->host.dev = dev;
+	dsi->irq = irq_num;
 
 	init_waitqueue_head(&dsi->irq_wait_queue);
+	ret = devm_mutex_init(dev, &dsi->xfer_lock);
+	if (ret)
+		return ret;
 
 	platform_set_drvdata(pdev, dsi);
 
