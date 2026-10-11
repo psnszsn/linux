@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/wireless/mediatek,mt6878-wifi.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 connectivity subsystem Wi-Fi
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description: |
+  The Wi-Fi function of the MT6878 connectivity subsystem, an MT7921 family
+  802.11ax 2x2 core on the AXI bus. It is powered through the connectivity
+  subsystem, which also holds the CONN_INFRA registers around its DMA
+  engine, and its firmware is loaded by the boot loader.
+
+  Its DMA engine can only reach a memory pool the boot loader reserves. The
+  boot loader finds this node by name (/soc/wifi or /wifi), reserves the
+  pool as sized by the emi properties and adds it as memory-region. Those
+  properties are boot loader ABI, which is why they carry no vendor prefix.
+
+allOf:
+  - $ref: ieee80211.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6878-wifi
+
+  reg:
+    items:
+      - description: DMA engine (WFDMA) host registers, in CONN_INFRA
+      - description: Wi-Fi subsystem (WFSYS) registers and their remap window
+
+  interrupts:
+    items:
+      - description: DMA interrupt
+      - description: firmware software interrupt
+
+  memory-region:
+    maxItems: 1
+    description:
+      The memory the DMA engine can reach, a no-map shared-dma-pool. The
+      boot loader creates the pool and adds this property, so it is always
+      present at run time but not in the source device tree.
+
+  mediatek,consys:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The connectivity subsystem the Wi-Fi function belongs to.
+
+  firmware-name:
+    maxItems: 1
+    description:
+      Board calibration data (NVRAM) file, holding the MAC address. Defaults
+      to mediatek/mt6878/WIFI.
+
+  emi-size:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Size of the DMA pool the boot loader reserves.
+
+  emi-alignment:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Alignment of the DMA pool.
+
+  emi-max-addr:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: The DMA pool ends below this address.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - mediatek,consys
+  - emi-size
+  - emi-alignment
+  - emi-max-addr
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+
+        wifi@18024000 {
+            compatible = "mediatek,mt6878-wifi";
+            reg = <0x18024000 0x4000>,
+                  <0x18400000 0x200000>;
+            interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 692 IRQ_TYPE_LEVEL_HIGH>;
+            mediatek,consys = <&consys>;
+            emi-size = <0x1400000>;
+            emi-alignment = <0x1000000>;
+            emi-max-addr = <0xc0000000>;
+        };
+    };
