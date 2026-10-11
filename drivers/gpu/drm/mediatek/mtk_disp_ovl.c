@@ -7,6 +7,7 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 
+#include <linux/bitfield.h>
 #include <linux/clk.h>
 #include <linux/component.h>
 #include <linux/module.h>
@@ -30,6 +31,9 @@
 #define OVL_LAYER_SMI_ID_EN				BIT(0)
 #define OVL_BGCLR_SEL_IN				BIT(2)
 #define OVL_LAYER_AFBC_EN(n)				BIT(4+n)
+#define OVL_GCLAST_EN					BIT(24)
+#define OVL_HDR_GCLAST_EN				BIT(25)
+#define OVL_OUTPUT_CLAMP				BIT(26)
 #define DISP_REG_OVL_ROI_BGCLR			0x0028
 #define DISP_REG_OVL_SRC_CON			0x002c
 #define DISP_REG_OVL_CON(n)			(0x0030 + 0x20 * (n))
@@ -41,6 +45,21 @@
 #define OVL_CONST_BLEND					BIT(28)
 #define DISP_REG_OVL_RDMA_CTRL(n)		(0x00c0 + 0x20 * (n))
 #define DISP_REG_OVL_RDMA_GMC(n)		(0x00c8 + 0x20 * (n))
+#define DISP_REG_OVL_RDMA_FIFO_CTRL(n)		(0x00d0 + 0x20 * (n))
+#define DISP_REG_OVL_RDMA_GMC2(n)		(0x01e0 + 0x04 * (n))
+#define DISP_REG_OVL_RDMA_BURST_CON1		0x01f4
+#define OVL_RDMA_BURST_16				BIT(28)
+#define DISP_REG_OVL_RDMA_GREQ_NUM		0x01f8
+#define DISP_REG_OVL_RDMA_GREQ_URG_NUM		0x01fc
+#define DISP_REG_OVL_GDRDY_PRD			0x0208
+#define DISP_REG_OVL_RDMA_ULTRA_SRC		0x020c
+#define DISP_REG_OVL_RDMA_BUF_LOW_TH(n)		(0x0210 + 0x04 * (n))
+#define DISP_REG_OVL_RDMA_BUF_HIGH_TH(n)	(0x0220 + 0x04 * (n))
+#define DISP_REG_OVL_FLOW_CTRL_DBG		0x0240
+#define OVL_FLOW_CTRL_STATE			GENMASK(9, 0)
+#define OVL_FLOW_CTRL_IDLE			0x1
+#define OVL_FLOW_CTRL_WAIT_SOF			0x2
+#define DISP_REG_OVL_DATAPATH_EXT_CON		0x0324
 #define DISP_REG_OVL_ADDR_MT2701		0x0040
 #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
 #define OVL_CON_CLRFMT_BIT_DEPTH_MASK(n)		(GENMASK(1, 0) << (4 * (n)))
@@ -48,6 +67,12 @@
 #define OVL_CON_CLRFMT_8_BIT				(0)
 #define OVL_CON_CLRFMT_10_BIT				(1)
 #define DISP_REG_OVL_ADDR_MT8173		0x0f40
+
+#define OVL_EN						BIT(0)
+#define OVL_BLOCK_EXT_ULTRA				BIT(18)
+#define OVL_BLOCK_EXT_PREULTRA				BIT(19)
+#define OVL_BYPASS_SHADOW				BIT(22)
+#define OVL_FORCE_RELAY_MODE				BIT(8)
 #define DISP_REG_OVL_ADDR(ovl, n)		((ovl)->data->addr + 0x20 * (n))
 #define DISP_REG_OVL_HDR_ADDR(ovl, n)		((ovl)->data->addr + 0x20 * (n) + 0x04)
 #define DISP_REG_OVL_HDR_PITCH(ovl, n)		((ovl)->data->addr + 0x20 * (n) + 0x08)
@@ -139,6 +164,13 @@ static const u32 mt8195_formats[] = {
 	DRM_FORMAT_YUYV,
 };
 
+/* fixed register setting, written as a whole unless a mask is given */
+struct mtk_ovl_reg {
+	u16 offset;
+	u32 value;
+	u32 mask;
+};
+
 struct mtk_disp_ovl_data {
 	unsigned int addr;
 	unsigned int gmc_bits;
@@ -150,6 +182,11 @@ struct mtk_disp_ovl_data {
 	const u32 *formats;
 	size_t num_formats;
 	bool supports_clrfmt_ext;
+	/* engine is reset, shadow registers bypassed and fetch tuned at start */
+	bool bypass_shadow;
+	u32 datapath_con;
+	const struct mtk_ovl_reg *fetch_regs;
+	unsigned int num_fetch_regs;
 };
 
 /*
@@ -257,9 +294,78 @@ void mtk_ovl_clk_disable(struct device *dev)
 	clk_disable_unprepare(ovl->clk);
 }
 
+static void mtk_ovl_write_regs(struct mtk_disp_ovl *ovl, const struct mtk_ovl_reg *regs,
+			       unsigned int num, struct cmdq_pkt *cmdq_pkt)
+{
+	unsigned int i;
+
+	for (i = 0; i < num; i++) {
+		if (regs[i].mask)
+			mtk_ddp_write_mask(cmdq_pkt, regs[i].value, &ovl->cmdq_reg, ovl->regs,
+					   regs[i].offset, regs[i].mask);
+		else
+			mtk_ddp_write(cmdq_pkt, regs[i].value, &ovl->cmdq_reg, ovl->regs,
+				      regs[i].offset);
+	}
+}
+
+/* The GMC setting of a layer if the fetch settings fix it, otherwise 0 */
+static u32 mtk_ovl_fixed_gmc(struct mtk_disp_ovl *ovl, unsigned int idx)
+{
+	unsigned int i;
+
+	for (i = 0; i < ovl->data->num_fetch_regs; i++)
+		if (ovl->data->fetch_regs[i].offset == DISP_REG_OVL_RDMA_GMC(idx))
+			return ovl->data->fetch_regs[i].value;
+
+	return 0;
+}
+
+/* Stop fetching from all layers, as after a reset of the engine. */
+static void mtk_ovl_fetch_off(struct mtk_disp_ovl *ovl)
+{
+	unsigned int i;
+
+	writel(OVL_FORCE_RELAY_MODE, ovl->regs + DISP_REG_OVL_SRC_CON);
+	writel(0, ovl->regs + DISP_REG_OVL_DATAPATH_EXT_CON);
+	for (i = 0; i < ovl->data->layer_nr; i++)
+		writel(0, ovl->regs + DISP_REG_OVL_RDMA_CTRL(i));
+}
+
+static void mtk_ovl_start_bypass_shadow(struct mtk_disp_ovl *ovl)
+{
+	u32 reg;
+
+	writel(1, ovl->regs + DISP_REG_OVL_RST);
+	writel(0, ovl->regs + DISP_REG_OVL_RST);
+
+	reg = readl(ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+	reg |= ovl->data->datapath_con;
+	if (ovl->data->smi_id_en)
+		reg |= OVL_LAYER_SMI_ID_EN;
+	writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+
+	/* CPU writes take effect at once, there is no shadow to commit */
+	writel(OVL_BYPASS_SHADOW, ovl->regs + DISP_REG_OVL_EN);
+	mtk_ovl_fetch_off(ovl);
+
+	writel(0, ovl->regs + DISP_REG_OVL_INTSTA);
+	reg = readl(ovl->regs + DISP_REG_OVL_RDMA_BURST_CON1);
+	writel(reg | OVL_RDMA_BURST_16, ovl->regs + DISP_REG_OVL_RDMA_BURST_CON1);
+	writel(0xffffffff, ovl->regs + DISP_REG_OVL_GDRDY_PRD);
+	mtk_ovl_write_regs(ovl, ovl->data->fetch_regs, ovl->data->num_fetch_regs, NULL);
+
+	writel(OVL_BYPASS_SHADOW | OVL_EN, ovl->regs + DISP_REG_OVL_EN);
+}
+
 void mtk_ovl_start(struct device *dev)
 {
 	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+
+	if (ovl->data->bypass_shadow) {
+		mtk_ovl_start_bypass_shadow(ovl);
+		return;
+	}
 
 	if (ovl->data->smi_id_en) {
 		unsigned int reg;
@@ -283,6 +389,27 @@ void mtk_ovl_stop(struct device *dev)
 		reg = reg & ~OVL_LAYER_SMI_ID_EN;
 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
 	}
+	if (ovl->data->bypass_shadow)
+		mtk_ovl_fetch_off(ovl);
+}
+
+/*
+ * A frame is being fetched unless the flow control is idle or waits for SOF.
+ * Only reported where the shadow registers are bypassed: there, registers
+ * must not be updated while a frame is fetched.
+ */
+bool mtk_ovl_is_busy(struct device *dev)
+{
+	struct mtk_disp_ovl *ovl = dev_get_drvdata(dev);
+	u32 state;
+
+	if (!ovl->data->bypass_shadow)
+		return false;
+
+	state = FIELD_GET(OVL_FLOW_CTRL_STATE,
+			  readl(ovl->regs + DISP_REG_OVL_FLOW_CTRL_DBG));
+
+	return state != OVL_FLOW_CTRL_IDLE && state != OVL_FLOW_CTRL_WAIT_SOF;
 }
 
 static void mtk_ovl_set_afbc(struct mtk_disp_ovl *ovl, struct cmdq_pkt *cmdq_pkt,
@@ -329,6 +456,9 @@ void mtk_ovl_config(struct device *dev, unsigned int w,
 
 	mtk_ddp_write(cmdq_pkt, 0x1, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
 	mtk_ddp_write(cmdq_pkt, 0x0, &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RST);
+
+	/* the reset reverts the fetch settings */
+	mtk_ovl_write_regs(ovl, ovl->data->fetch_regs, ovl->data->num_fetch_regs, cmdq_pkt);
 }
 
 unsigned int mtk_ovl_layer_nr(struct device *dev)
@@ -384,6 +514,8 @@ void mtk_ovl_layer_on(struct device *dev, unsigned int idx,
 	else
 		gmc_value = gmc_thrshd_l | gmc_thrshd_l << 8 |
 			    gmc_thrshd_h << 16 | gmc_thrshd_h << 24;
+	/* unless the fetch settings of the engine fix it */
+	gmc_value = mtk_ovl_fixed_gmc(ovl, idx) ?: gmc_value;
 	mtk_ddp_write(cmdq_pkt, gmc_value,
 		      &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_RDMA_GMC(idx));
 	mtk_ddp_write_mask(cmdq_pkt, BIT(idx), &ovl->cmdq_reg, ovl->regs,
@@ -734,6 +866,42 @@ static const struct mtk_disp_ovl_data mt8192_ovl_2l_driver_data = {
 	.num_formats = ARRAY_SIZE(mt8173_formats),
 };
 
+/* fetch settings of the two-layer MT6878 OVL: GMC, FIFO, request and ultra */
+static const struct mtk_ovl_reg mt6878_ovl_fetch_regs[] = {
+	{ DISP_REG_OVL_RDMA_GMC(0), 0x03ff03ff },
+	{ DISP_REG_OVL_RDMA_GMC(1), 0x03ff03ff },
+	{ DISP_REG_OVL_RDMA_FIFO_CTRL(0), 0x01200000 },
+	{ DISP_REG_OVL_RDMA_FIFO_CTRL(1), 0x01200000 },
+	{ DISP_REG_OVL_RDMA_GMC2(0), 0x205f00bf },
+	{ DISP_REG_OVL_RDMA_GMC2(1), 0x205f00bf },
+	{ DISP_REG_OVL_RDMA_GREQ_NUM, 0xf1ff5555 },
+	{ DISP_REG_OVL_RDMA_GREQ_URG_NUM, 0x00005555 },
+	{ DISP_REG_OVL_RDMA_ULTRA_SRC, 0x00008040 },
+	{ DISP_REG_OVL_RDMA_BUF_LOW_TH(0), 0x00000000 },
+	{ DISP_REG_OVL_RDMA_BUF_LOW_TH(1), 0x00000000 },
+	{ DISP_REG_OVL_RDMA_BUF_HIGH_TH(0), 0x80000000 },
+	{ DISP_REG_OVL_RDMA_BUF_HIGH_TH(1), 0x80000000 },
+	{ DISP_REG_OVL_EN, 0, OVL_BLOCK_EXT_ULTRA | OVL_BLOCK_EXT_PREULTRA },
+};
+
+static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
+	.addr = DISP_REG_OVL_ADDR_MT8173,
+	.gmc_bits = 10,
+	.layer_nr = 2,
+	.fmt_rgb565_is_0 = true,
+	.smi_id_en = true,
+	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
+		       BIT(DRM_MODE_BLEND_COVERAGE) |
+		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
+	.formats = mt8195_formats,
+	.num_formats = ARRAY_SIZE(mt8195_formats),
+	.supports_clrfmt_ext = true,
+	.bypass_shadow = true,
+	.datapath_con = OVL_GCLAST_EN | OVL_HDR_GCLAST_EN | OVL_OUTPUT_CLAMP,
+	.fetch_regs = mt6878_ovl_fetch_regs,
+	.num_fetch_regs = ARRAY_SIZE(mt6878_ovl_fetch_regs),
+};
+
 static const struct mtk_disp_ovl_data mt8195_ovl_driver_data = {
 	.addr = DISP_REG_OVL_ADDR_MT8173,
 	.gmc_bits = 10,
@@ -764,6 +932,8 @@ static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
 	  .data = &mt8192_ovl_driver_data},
 	{ .compatible = "mediatek,mt8192-disp-ovl-2l",
 	  .data = &mt8192_ovl_2l_driver_data},
+	{ .compatible = "mediatek,mt6878-disp-ovl-2l",
+	  .data = &mt6878_ovl_2l_driver_data},
 	{ .compatible = "mediatek,mt8195-disp-ovl",
 	  .data = &mt8195_ovl_driver_data},
 	{},

@@ -367,6 +367,7 @@ static const struct mtk_ddp_comp_funcs ddp_ovl = {
 	.get_formats = mtk_ovl_get_formats,
 	.get_num_formats = mtk_ovl_get_num_formats,
 	.is_afbc_supported = mtk_ovl_is_afbc_supported,
+	.is_busy = mtk_ovl_is_busy,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_postmask = {
