@@ -17,6 +17,18 @@ config MTK_CMDQ
 	  time limitation, such as updating display configuration during the
 	  vblank.
 
+config MTK_CONSYS
+	tristate "MediaTek connectivity subsystem power control"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on HAVE_ARM_SMCCC && OF && PM
+	select MFD_SYSCON
+	select REGMAP_MMIO
+	help
+	  Say yes here to support the connectivity subsystem (CONNSYS) of
+	  the MediaTek MT6878 SoC with the MT6637 analog die, which runs the
+	  Wi-Fi, Bluetooth and GNSS processors. The driver powers the
+	  subsystem up and down for the radio drivers.
+
 config MTK_DEVAPC
 	tristate "Mediatek Device APC Support"
 	help
