@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/visionox,vtdr6130a-titan2.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Visionox VTDR6130A AMOLED DSI panel (Unihertz Titan 2 Elite)
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  1080x1200 command-mode AMOLED panel with a 4-lane MIPI DSI interface and
+  DSC compression, as used in the Unihertz Titan 2 Elite. The panel supply
+  rails are switched by SoC GPIOs rather than by regulators.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    const: visionox,vtdr6130a-titan2
+
+  reg:
+    maxItems: 1
+    description: DSI virtual channel
+
+  reset-gpios: true
+
+  vddio-gpios:
+    maxItems: 1
+    description: GPIO enabling the I/O supply (VDDIO)
+
+  vci-gpios:
+    maxItems: 1
+    description: GPIO enabling the analog supply (VCI)
+
+  dvdd-gpios:
+    maxItems: 1
+    description: GPIO enabling the digital core supply (DVDD)
+
+  port: true
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-gpios
+  - vci-gpios
+  - dvdd-gpios
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "visionox,vtdr6130a-titan2";
+            reg = <0>;
+            reset-gpios = <&pio 90 GPIO_ACTIVE_HIGH>;
+            vddio-gpios = <&pio 120 GPIO_ACTIVE_HIGH>;
+            vci-gpios = <&pio 117 GPIO_ACTIVE_HIGH>;
+            dvdd-gpios = <&pio 118 GPIO_ACTIVE_HIGH>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...
