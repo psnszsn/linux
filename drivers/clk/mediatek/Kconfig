@@ -382,6 +382,15 @@ config COMMON_CLK_MT6878
 	help
 	  This driver supports MediaTek MT6878 basic clocks.
 
+config COMMON_CLK_MT6878_CAMSYS
+	tristate "Clock driver for MediaTek MT6878 camsys"
+	depends on COMMON_CLK_MT6878
+	help
+	  This driver supports the MediaTek MT6878 camera subsystem clock
+	  gates: camsys main, mraw, raw-a/b, yuv-a/b and the CAM_VCORE
+	  DCM controls. The camera power domains use some of them as
+	  subsystem clocks, so build it in when those domains are used.
+
 config COMMON_CLK_MT6878_INFRACFG
 	tristate "Clock driver for MediaTek MT6878 infracfg_ao"
 	depends on COMMON_CLK_MT6878
