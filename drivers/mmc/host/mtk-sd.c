@@ -450,6 +450,8 @@ struct mtk_mmc_compatible {
 	bool support_new_tx;
 	bool support_new_rx;
 	bool support_spm_res_release;
+	u8 cmd_rx_dly_default; /* CMD RX pad delay for untuned modes, 0: reset value */
+	u8 dat_rx_dly_default; /* DAT RX pad delay for untuned modes, 0: reset value */
 };
 
 struct msdc_tune_para {
@@ -675,6 +677,30 @@ static const struct mtk_mmc_compatible mt8516_compat = {
 	.stop_dly_sel = 3,
 };
 
+/*
+ * At their reset value 0, the MT6878 RX pad delays fail the CRC check of the
+ * command responses: the SoC defaults below apply to the modes not tuned.
+ */
+static const struct mtk_mmc_compatible mt6878_compat = {
+	.clk_div_bits = 12,
+	.recheck_sdio_irq = false,
+	.hs400_tune = false,
+	.needs_top_base = true,
+	.pad_tune_reg = MSDC_PAD_TUNE0,
+	.async_fifo = true,
+	.data_tune = true,
+	.busy_check = true,
+	.stop_clk_fix = true,
+	.stop_dly_sel = 3,
+	.pop_en_cnt = 8,
+	.enhance_rx = true,
+	.support_64g = true,
+	.support_new_tx = true,
+	.support_new_rx = true,
+	.cmd_rx_dly_default = 24,
+	.dat_rx_dly_default = 12,
+};
+
 static const struct mtk_mmc_compatible mt8189_compat = {
 	.clk_div_bits = 12,
 	.recheck_sdio_irq = false,
@@ -717,6 +743,7 @@ static const struct of_device_id msdc_of_ids[] = {
 	{ .compatible = "mediatek,mt2712-mmc", .data = &mt2712_compat},
 	{ .compatible = "mediatek,mt6779-mmc", .data = &mt6779_compat},
 	{ .compatible = "mediatek,mt6795-mmc", .data = &mt6795_compat},
+	{ .compatible = "mediatek,mt6878-mmc", .data = &mt6878_compat},
 	{ .compatible = "mediatek,mt7620-mmc", .data = &mt7620_compat},
 	{ .compatible = "mediatek,mt7622-mmc", .data = &mt7622_compat},
 	{ .compatible = "mediatek,mt7986-mmc", .data = &mt7986_compat},
@@ -2052,6 +2079,28 @@ static void msdc_init_hw(struct msdc_host *host)
 		else
 			sdr_set_bits(host->base + tune_reg,
 				     MSDC_PAD_TUNE_RXDLYSEL);
+	}
+
+	/*
+	 * SoC default RX pad delays for the modes that are not tuned
+	 * (identification, default and high speed, SDR12/SDR25). Tuning sets
+	 * its own values.
+	 */
+	if (host->dev_comp->cmd_rx_dly_default) {
+		u32 dly = host->dev_comp->cmd_rx_dly_default;
+
+		if (host->top_base)
+			sdr_set_field(host->top_base + EMMC_TOP_CMD, PAD_CMD_RXDLY, dly);
+		else
+			sdr_set_field(host->base + tune_reg, MSDC_PAD_TUNE_CMDRDLY, dly);
+	}
+	if (host->dev_comp->dat_rx_dly_default) {
+		u32 dly = host->dev_comp->dat_rx_dly_default;
+
+		if (host->top_base)
+			sdr_set_field(host->top_base + EMMC_TOP_CONTROL, PAD_DAT_RD_RXDLY, dly);
+		else
+			sdr_set_field(host->base + tune_reg, MSDC_PAD_TUNE_DATRRDLY, dly);
 	}
 
 	if (mmc->caps2 & MMC_CAP2_NO_SDIO) {
