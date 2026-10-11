@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/imu/senodia,sh5001.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Senodia SH5001 6-axis IMU
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  Inertial measurement unit with a 3-axis accelerometer, a 3-axis gyroscope
+  and a temperature sensor, on a 4-wire SPI bus (SPI mode 0 or 3).
+
+properties:
+  compatible:
+    const: senodia,sh5001
+
+  reg:
+    maxItems: 1
+
+  vdd-supply: true
+
+  vddio-supply: true
+
+  mount-matrix:
+    description: An optional 3x3 mounting rotation matrix.
+
+required:
+  - compatible
+  - reg
+
+allOf:
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        imu@0 {
+            compatible = "senodia,sh5001";
+            reg = <0>;
+            spi-max-frequency = <1000000>;
+            mount-matrix = "-1", "0", "0",
+                           "0", "-1", "0",
+                           "0", "0", "1";
+        };
+    };
