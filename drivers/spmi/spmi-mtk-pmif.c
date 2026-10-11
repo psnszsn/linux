@@ -512,7 +512,7 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 	chained_irq_exit(chip, desc);
 }
 
-static void mtk_spmi_rcs_irq_eoi(struct irq_data *d)
+static void mtk_spmi_rcs_irq_ack(struct irq_data *d)
 {
 	struct pmif_bus *pbus = irq_data_get_irq_chip_data(d);
 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
@@ -551,7 +551,7 @@ static int mtk_spmi_rcs_irq_set_wake(struct irq_data *d, unsigned int on)
 
 static const struct irq_chip mtk_spmi_rcs_irq_chip = {
 	.name			= "spmi_rcs",
-	.irq_eoi		= mtk_spmi_rcs_irq_eoi,
+	.irq_ack		= mtk_spmi_rcs_irq_ack,
 	.irq_enable		= mtk_spmi_rcs_irq_enable,
 	.irq_disable		= mtk_spmi_rcs_irq_disable,
 	.irq_set_wake		= mtk_spmi_rcs_irq_set_wake,
