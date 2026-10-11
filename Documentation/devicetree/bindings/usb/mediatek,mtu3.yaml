@@ -22,6 +22,7 @@ properties:
     items:
       - enum:
           - mediatek,mt2712-mtu3
+          - mediatek,mt6878-mtu3
           - mediatek,mt8173-mtu3
           - mediatek,mt8183-mtu3
           - mediatek,mt8186-mtu3
@@ -212,6 +213,12 @@ properties:
     description: The mask to disable u2ports, bit0 for u2port0,
       bit1 for u2port1, ... etc; but can't disable u2port0 if dual role mode
       is enabled, so will be skipped in this case.
+
+  mediatek,force-vbus:
+    type: boolean
+    description:
+      The board has no usable VBUS comparator wired to the PHY; force VBUS
+      valid in the device controller instead of relying on VBUS detection.
 
 # Required child node when support dual-role
 patternProperties:
