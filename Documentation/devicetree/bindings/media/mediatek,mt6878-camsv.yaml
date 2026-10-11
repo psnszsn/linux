@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6878-camsv.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 CAMSV raw capture engine
+
+maintainers:
+  - Vlad Panazan <git@praznet.com>
+
+description:
+  CAMSV is the raw image DMA of the MediaTek ISP 7sp camera system.  It writes
+  the frames it gets from a SENINF cam-mux to memory through its SMI larb and
+  the IOMMU.
+
+properties:
+  compatible:
+    const: mediatek,mt6878-camsv
+
+  reg:
+    items:
+      - description: central registers
+      - description: DMA registers
+      - description: command queue registers
+      - description: central registers, inner (active) copy
+      - description: DMA registers, inner copy
+      - description: command queue registers, inner copy
+
+  reg-names:
+    items:
+      - const: base
+      - const: dma
+      - const: scq
+      - const: inner
+      - const: inner-dma
+      - const: inner-scq
+
+  interrupts:
+    items:
+      - description: frame done
+      - description: error
+      - description: start of frame
+      - description: command queue done
+
+  interrupt-names:
+    items:
+      - const: done
+      - const: err
+      - const: sof
+      - const: cq-done
+
+  power-domains:
+    maxItems: 1
+
+  clocks:
+    minItems: 1
+    maxItems: 8
+
+  clock-names:
+    minItems: 1
+    maxItems: 8
+
+  iommus:
+    maxItems: 2
+
+  mediatek,larb:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description:
+      SMI larb of the engine; its port MMU state is checked before streaming.
+
+  port:
+    $ref: /schemas/graph.yaml#/properties/port
+    description: Input from the SENINF.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - interrupts
+  - interrupt-names
+  - power-domains
+  - clocks
+  - iommus
+  - port
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        camsv@1a104000 {
+            compatible = "mediatek,mt6878-camsv";
+            reg = <0 0x1a104000 0 0x1000>, <0 0x1a114000 0 0x1000>,
+                  <0 0x1a124000 0 0x1000>, <0 0x1a10c000 0 0x1000>,
+                  <0 0x1a11c000 0 0x1000>, <0 0x1a12c000 0 0x1000>;
+            reg-names = "base", "dma", "scq", "inner", "inner-dma", "inner-scq";
+            clocks = <&camsys 3>, <&camsys 2>, <&camsys 9>;
+            clock-names = "cam", "larb29", "camsv-top";
+            interrupts = <0 663 4 0>, <0 664 4 0>, <0 665 4 0>, <0 673 4 0>;
+            interrupt-names = "done", "err", "sof", "cq-done";
+            iommus = <&disp_iommu 0x3a2>, <&disp_iommu 0x3a6>;
+            power-domains = <&spm 13>;
+            mediatek,larb = <&larb29>;
+
+            port {
+                endpoint {
+                    remote-endpoint = <&seninf_out>;
+                };
+            };
+        };
+    };
+...
