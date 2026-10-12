@@ -366,6 +366,10 @@ void mt7921_mcu_rx_event(struct mt792x_dev *dev, struct sk_buff *skb)
 		return;
 	}
 
+	if (mt7921_legacy_mcu(dev) && !rxd->seq &&
+	    mt7921_mcu_legacy_rx_event(dev, skb))
+		return;
+
 	if (rxd->ext_eid == MCU_EXT_EVENT_RATE_REPORT ||
 	    rxd->eid == MCU_EVENT_BSS_BEACON_LOSS ||
 	    rxd->eid == MCU_EVENT_SCHED_SCAN_DONE ||
@@ -832,6 +836,10 @@ int mt7921_mcu_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
 		},
 	};
 
+	if (mt7921_legacy_mcu(dev))
+		return mt7921_mcu_legacy_set_roc(phy, vif, chan, duration,
+						 type, token_id);
+
 	if (chan->hw_value < center_ch)
 		req.roc.sco = 1; /* SCA */
 	else if (chan->hw_value > center_ch)
@@ -878,6 +886,9 @@ int mt7921_mcu_abort_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
 			.dbdcband = 0xff, /* auto*/
 		},
 	};
+
+	if (mt7921_legacy_mcu(dev))
+		return mt7921_mcu_legacy_abort_roc(phy, vif, token_id);
 
 	return mt76_mcu_send_msg(&dev->mt76, MCU_UNI_CMD(ROC),
 				 &req, sizeof(req), false);
@@ -1090,6 +1101,11 @@ int mt7921_mcu_sta_update(struct mt792x_dev *dev, struct ieee80211_sta *sta,
 	};
 	struct mt792x_sta *msta;
 
+	/* the legacy firmware has no record of the interface itself */
+	if (mt7921_legacy_mcu(dev))
+		return sta ? mt7921_mcu_legacy_sta_update(dev, sta, vif, enable,
+							  state) : 0;
+
 	msta = sta ? (struct mt792x_sta *)sta->drv_priv : NULL;
 	info.wcid = msta ? &msta->deflink.wcid : &mvif->sta.deflink.wcid;
 	info.newly = msta ? state != MT76_STA_INFO_STATE_ASSOC : true;
@@ -1104,6 +1120,10 @@ int mt7921_mcu_set_beacon_filter(struct mt792x_dev *dev,
 #define MT7921_FIF_BIT_CLR		BIT(1)
 #define MT7921_FIF_BIT_SET		BIT(0)
 	int err;
+
+	/* the legacy firmware is only told about the connection */
+	if (mt7921_legacy_mcu(dev))
+		return mt7921_mcu_set_bss_pm(dev, vif, enable);
 
 	if (enable) {
 		err = mt7921_mcu_uni_bss_bcnft(dev, vif, true);

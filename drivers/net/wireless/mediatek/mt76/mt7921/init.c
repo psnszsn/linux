@@ -236,11 +236,17 @@ int mt7921_register_device(struct mt792x_dev *dev)
 		return ret;
 
 	hw->wiphy->reg_notifier = mt7921_regd_notifier;
-	/* scheduled scans are not implemented for the legacy firmware */
+	/*
+	 * Only station mode is implemented for the legacy firmware, without
+	 * scheduled scans.
+	 */
 	if (mt7921_legacy_mcu(dev)) {
 		hw->wiphy->max_sched_scan_reqs = 0;
 		/* the firmware scans all channels of its domain in one go */
 		hw->wiphy->flags &= ~WIPHY_FLAG_SPLIT_SCAN_6GHZ;
+		hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
+		hw->wiphy->iface_combinations = NULL;
+		hw->wiphy->n_iface_combinations = 0;
 	}
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |

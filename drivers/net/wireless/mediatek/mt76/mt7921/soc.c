@@ -1144,7 +1144,8 @@ static int mt7921a_probe(struct platform_device *pdev)
 	if (resource_size(res) < MT_SOC_WFSYS_SIZE)
 		return -EINVAL;
 
-	features = 0;
+	/* the firmware schedules channels itself (CNM) */
+	features = MT792x_FW_CAP_CNM;
 	ops = mt792x_get_mac80211_ops(dev, &mt7921_ops, NULL, &features);
 	if (!ops)
 		return -ENOMEM;

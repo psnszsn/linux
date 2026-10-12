@@ -546,6 +546,21 @@ static int mt7921_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	/* fall back to sw encryption for unsupported ciphers */
 	switch (key->cipher) {
 	case WLAN_CIPHER_SUITE_AES_CMAC:
+		/*
+		 * The legacy firmware only uses the integrity group key to
+		 * know that management frames are protected, e.g. for the
+		 * block ack action frames it sends; mac80211 protects and
+		 * checks the group addressed ones.
+		 */
+		if (mt7921_legacy_mcu(dev)) {
+			if (cmd == SET_KEY) {
+				mt792x_mutex_acquire(dev);
+				mt7921_mcu_legacy_add_key(dev, vif, wcid, key,
+							  cmd);
+				mt792x_mutex_release(dev);
+			}
+			return -EOPNOTSUPP;
+		}
 		key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIE;
 		wcid_keyidx = &wcid->hw_key_idx2;
 		break;
@@ -582,18 +597,29 @@ static int mt7921_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	}
 
 	mt76_wcid_key_setup(&dev->mt76, wcid, key);
-	err = mt76_connac_mcu_add_key(&dev->mt76, vif, &msta->deflink.bip,
-				      key, MCU_UNI_CMD(STA_REC_UPDATE),
-				      &msta->deflink.wcid, cmd);
+	if (mt7921_legacy_mcu(dev))
+		err = mt7921_mcu_legacy_add_key(dev, vif, wcid, key, cmd);
+	else
+		err = mt76_connac_mcu_add_key(&dev->mt76, vif,
+					      &msta->deflink.bip, key,
+					      MCU_UNI_CMD(STA_REC_UPDATE),
+					      &msta->deflink.wcid, cmd);
 	if (err)
 		goto out;
 
 	if (key->cipher == WLAN_CIPHER_SUITE_WEP104 ||
-	    key->cipher == WLAN_CIPHER_SUITE_WEP40)
-		err = mt76_connac_mcu_add_key(&dev->mt76, vif,
-					      &mvif->wep_sta->deflink.bip,
-					      key, MCU_UNI_CMD(STA_REC_UPDATE),
-					      &mvif->wep_sta->deflink.wcid, cmd);
+	    key->cipher == WLAN_CIPHER_SUITE_WEP40) {
+		wcid = &mvif->wep_sta->deflink.wcid;
+		if (mt7921_legacy_mcu(dev))
+			err = mt7921_mcu_legacy_add_key(dev, vif, wcid, key,
+							cmd);
+		else
+			err = mt76_connac_mcu_add_key(&dev->mt76, vif,
+						      &mvif->wep_sta->deflink.bip,
+						      key,
+						      MCU_UNI_CMD(STA_REC_UPDATE),
+						      wcid, cmd);
+	}
 out:
 	mt792x_mutex_release(dev);
 
@@ -674,7 +700,9 @@ static int mt7921_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 			goto out;
 	}
 
-	if (changed & IEEE80211_CONF_CHANGE_MONITOR) {
+	/* only station mode is implemented for the legacy firmware */
+	if (changed & IEEE80211_CONF_CHANGE_MONITOR &&
+	    !mt7921_legacy_mcu(dev)) {
 		ieee80211_iterate_active_interfaces(hw,
 						    IEEE80211_IFACE_ITER_RESUME_ALL,
 						    mt7921_sniffer_interface_iter, dev);
@@ -726,6 +754,7 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 {
 	struct mt792x_phy *phy = mt792x_hw_phy(hw);
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 
 	mt792x_mutex_acquire(dev);
 
@@ -759,12 +788,23 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 		mt7921_mcu_set_beacon_filter(dev, vif, vif->cfg.assoc);
 	}
 
-	if (changed & BSS_CHANGED_ARP_FILTER && !mt7921_legacy_mcu(dev)) {
-		struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	/*
+	 * The BSS information of the legacy firmware has these too; in
+	 * station mode wep_sta is the AP.
+	 */
+	if (mt7921_legacy_mcu(dev) && vif->cfg.assoc && mvif->wep_sta &&
+	    changed & (BSS_CHANGED_ASSOC | BSS_CHANGED_ERP_CTS_PROT |
+		       BSS_CHANGED_ERP_PREAMBLE | BSS_CHANGED_ERP_SLOT |
+		       BSS_CHANGED_HT | BSS_CHANGED_BASIC_RATES |
+		       BSS_CHANGED_HE_BSS_COLOR))
+		mt7921_mcu_legacy_bss_info(dev, vif,
+					   container_of((void *)mvif->wep_sta,
+							struct ieee80211_sta,
+							drv_priv), true);
 
+	if (changed & BSS_CHANGED_ARP_FILTER && !mt7921_legacy_mcu(dev))
 		mt76_connac_mcu_update_arp_filter(&dev->mt76, &mvif->bss_conf.mt76,
 						  info);
-	}
 
 	mt792x_mutex_release(dev);
 }
@@ -897,9 +937,15 @@ int mt7921_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	mt792x_mutex_acquire(dev);
 
-	if (vif->type == NL80211_IFTYPE_STATION && !sta->tdls)
-		mt76_connac_mcu_uni_add_bss(&dev->mphy, vif, &mvif->sta.deflink.wcid,
-					    true, mvif->bss_conf.mt76.ctx);
+	if (vif->type == NL80211_IFTYPE_STATION && !sta->tdls) {
+		if (mt7921_legacy_mcu(dev))
+			mt7921_mcu_legacy_bss_info(dev, vif, sta, true);
+		else
+			mt76_connac_mcu_uni_add_bss(&dev->mphy, vif,
+						    &mvif->sta.deflink.wcid,
+						    true,
+						    mvif->bss_conf.mt76.ctx);
+	}
 
 	ewma_avg_signal_init(&msta->deflink.avg_ack_signal);
 
@@ -934,7 +980,9 @@ void mt7921_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 		mvif->wep_sta = NULL;
 		ewma_rssi_init(&mvif->bss_conf.rssi);
-		if (!sta->tdls)
+		if (!sta->tdls && mt7921_legacy_mcu(dev))
+			mt7921_mcu_legacy_bss_info(dev, vif, sta, false);
+		else if (!sta->tdls)
 			mt76_connac_mcu_uni_add_bss(&dev->mphy, vif,
 						    &mvif->sta.deflink.wcid, false,
 						    mvif->bss_conf.mt76.ctx);
@@ -984,6 +1032,10 @@ mt7921_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		return -EINVAL;
 
 	mtxq = (struct mt76_txq *)txq->drv_priv;
+
+	/* the legacy firmware sets up block ack sessions itself */
+	if (mt7921_legacy_mcu(dev))
+		return -EOPNOTSUPP;
 
 	mt792x_mutex_acquire(dev);
 	switch (action) {
@@ -1226,6 +1278,10 @@ static void mt7921_set_rekey_data(struct ieee80211_hw *hw,
 {
 	struct mt792x_dev *dev = mt792x_hw_dev(hw);
 
+	/* the legacy firmware has no group key rekey offload */
+	if (mt7921_legacy_mcu(dev))
+		return;
+
 	mt792x_mutex_acquire(dev);
 	mt76_connac_mcu_update_gtk_rekey(hw, vif, data);
 	mt792x_mutex_release(dev);
@@ -1458,6 +1514,10 @@ mt7921_change_chanctx(struct ieee80211_hw *hw,
 	mvif = container_of(mctx->bss_conf, struct mt792x_vif, bss_conf);
 	vif = container_of((void *)mvif, struct ieee80211_vif, drv_priv);
 
+	/* the legacy firmware keeps the channel of the BSS information */
+	if (mt7921_legacy_mcu(phy->dev))
+		return;
+
 	mt792x_mutex_acquire(phy->dev);
 	if (vif->type == NL80211_IFTYPE_MONITOR) {
 		mt7921_mcu_set_sniffer(mvif->phy->dev, vif, true);
@@ -1526,6 +1586,10 @@ static int mt7921_pre_channel_switch(struct ieee80211_hw *hw,
 				     struct ieee80211_channel_switch *chsw)
 {
 	if (vif->type != NL80211_IFTYPE_STATION || !vif->cfg.assoc)
+		return -EOPNOTSUPP;
+
+	/* channel switches are not implemented for the legacy firmware */
+	if (mt7921_legacy_mcu(mt792x_hw_dev(hw)))
 		return -EOPNOTSUPP;
 
 	if (!cfg80211_chandef_usable(hw->wiphy, &chsw->chandef,

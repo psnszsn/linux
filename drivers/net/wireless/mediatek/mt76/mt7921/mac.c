@@ -391,7 +391,15 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
 	}
 
 	hdr_gap = (u8 *)rxd - skb->data + 2 * remove_pad;
-	if (hdr_trans && ieee80211_has_morefrags(fc)) {
+	/*
+	 * The legacy firmware translates the headers of unicast data frames
+	 * also before mac80211 enabled the decapsulation offload, e.g. of
+	 * the EAPOL frames of the 4-way handshake.
+	 */
+	if (hdr_trans &&
+	    (ieee80211_has_morefrags(fc) ||
+	     (mt7921_legacy_mcu(dev) && unicast && msta &&
+	      !test_bit(MT_WCID_FLAG_HDR_TRANS, &msta->deflink.wcid.flags)))) {
 		struct ieee80211_vif *vif;
 		int err;
 

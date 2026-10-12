@@ -226,6 +226,24 @@ int mt7921_mcu_legacy_hw_scan(struct mt792x_phy *phy, struct ieee80211_vif *vif,
 int mt7921_mcu_legacy_set_channel_domain(struct mt792x_phy *phy);
 int mt7921_mcu_legacy_set_rate_txpower(struct mt792x_phy *phy);
 int mt7921_mcu_legacy_set_rxfilter(struct mt792x_dev *dev, bool other_bss);
+int mt7921_mcu_legacy_bss_info(struct mt792x_dev *dev,
+			       struct ieee80211_vif *vif,
+			       struct ieee80211_sta *sta, bool enable);
+int mt7921_mcu_legacy_sta_update(struct mt792x_dev *dev,
+				 struct ieee80211_sta *sta,
+				 struct ieee80211_vif *vif, bool enable,
+				 enum mt76_sta_info_state state);
+int mt7921_mcu_legacy_add_key(struct mt792x_dev *dev,
+			      struct ieee80211_vif *vif,
+			      struct mt76_wcid *wcid,
+			      struct ieee80211_key_conf *key,
+			      enum set_key_cmd cmd);
+int mt7921_mcu_legacy_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
+			      struct ieee80211_channel *chan, int duration,
+			      enum mt7921_roc_req type, u8 token_id);
+int mt7921_mcu_legacy_abort_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
+				u8 token_id);
+bool mt7921_mcu_legacy_rx_event(struct mt792x_dev *dev, struct sk_buff *skb);
 int mt7921_set_channel(struct mt76_phy *mphy);
 int mt7921_mcu_set_bss_pm(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 			  bool enable);
