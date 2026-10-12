@@ -18,6 +18,7 @@
 #include "clk-mux.h"
 
 /* MUX SEL REG */
+#define CLK_MODE				0x0000
 #define CLK_CFG_UPDATE				0x0004
 #define CLK_CFG_UPDATE1				0x0008
 #define CLK_CFG_UPDATE2				0x000c
@@ -1760,7 +1761,22 @@ static const struct mtk_gate_regs top_aud_cg_regs = {
 	GATE_MTK(_id, _name, "aud_1_sel", &top_aud_cg_regs, _shift,	\
 		 &mtk_clk_gate_ops_no_setclr)
 
-static const struct mtk_gate top_aud_clks[] = {
+/* Modem clocks: power-down bits in CLK_MODE */
+static const struct mtk_gate_regs top_md_cg_regs = {
+	.set_ofs = CLK_MODE,
+	.clr_ofs = CLK_MODE,
+	.sta_ofs = CLK_MODE,
+};
+
+/*
+ * The boot loader leaves the modem running: keep its clocks until the
+ * modem power domain takes them over.
+ */
+#define GATE_TOP_MD(_id, _name, _parent, _shift)			\
+	GATE_MTK_FLAGS(_id, _name, _parent, &top_md_cg_regs, _shift,	\
+		       &mtk_clk_gate_ops_no_setclr, CLK_IGNORE_UNUSED)
+
+static const struct mtk_gate top_clks[] = {
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI1, "apll12_div_si1", 1),
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI2, "apll12_div_si2", 2),
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SI4, "apll12_div_si4", 4),
@@ -1768,6 +1784,8 @@ static const struct mtk_gate top_aud_clks[] = {
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SO2, "apll12_div_so2", 8),
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_SO4, "apll12_div_so4", 10),
 	GATE_TOP_AUD(CLK_TOP_APLL12_DIV_FMI2S, "apll12_div_fmi2s", 12),
+	GATE_TOP_MD(CLK_TOP_MD_32K, "md_32k", "clk32k", 8),
+	GATE_TOP_MD(CLK_TOP_MD_26M, "md_26m", "clk26m", 9),
 };
 
 static const struct mtk_clk_desc topck_desc = {
@@ -1777,8 +1795,8 @@ static const struct mtk_clk_desc topck_desc = {
 	.num_mux_clks = ARRAY_SIZE(top_muxes),
 	.composite_clks = top_aud_divs,
 	.num_composite_clks = ARRAY_SIZE(top_aud_divs),
-	.clks = top_aud_clks,
-	.num_clks = ARRAY_SIZE(top_aud_clks),
+	.clks = top_clks,
+	.num_clks = ARRAY_SIZE(top_clks),
 };
 
 static const struct of_device_id of_match_clk_mt6878_ck[] = {
