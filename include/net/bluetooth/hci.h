@@ -375,6 +375,15 @@ enum {
 	 */
 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
 
+	/* When this quirk is set, the HCI_OP_READ_SYNC_TRAIN_PARAMS command is
+	 * skipped during initialization. This is required for controllers
+	 * which list the Synchronization Train feature but do not know the
+	 * command.
+	 *
+	 * This quirk must be set before hci_register_dev is called.
+	 */
+	HCI_QUIRK_BROKEN_READ_SYNC_TRAIN_PARAMS,
+
 	__HCI_NUM_QUIRKS,
 };
 
