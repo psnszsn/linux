@@ -1709,7 +1709,8 @@
 		interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <2>;
-		#address-cells = <0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
 
 		keys {
 			compatible = "mediatek,mt6363-keys";
@@ -1724,26 +1725,25 @@
 			};
 		};
 
-		/* connectivity supplies, switched by conninfra */
-		regulators {
-			vcn13 {
-				regulator-compatible = "VCN13";
+		regulators@30 {
+			compatible = "mediatek,mt6363-regulator";
+			reg = <0x30>;
+
+			/* connectivity supplies */
+			mt6363_vcn13: vcn13 {
 				regulator-name = "mt6363_vcn13";
 				regulator-min-microvolt = <900000>;
 				regulator-max-microvolt = <1810000>;
 				regulator-enable-ramp-delay = <180>;
 				regulator-allowed-modes = <0 2>;
-				regulator-allow-set-load;
 			};
 
-			vrfio18 {
-				regulator-compatible = "VRFIO18";
+			mt6363_vrfio18: vrf-io18 {
 				regulator-name = "mt6363_vrfio18";
 				regulator-min-microvolt = <1700000>;
 				regulator-max-microvolt = <1700000>;
 				regulator-enable-ramp-delay = <180>;
 				regulator-allowed-modes = <0 2>;
-				regulator-allow-set-load;
 			};
 		};
 	};
