@@ -813,6 +813,12 @@ int mt7921_mmio_tx_prepare_skb(struct mt76_dev *mdev, void *txwi_ptr,
 	}
 
 	pid = mt76_tx_status_skb_add(mdev, wcid, tx_info->skb);
+	/*
+	 * The legacy firmware reports the transmission of any packet ID but
+	 * 0, which mt76 also uses for frames without a status report.
+	 */
+	if (mt7921_legacy_mcu(dev) && pid == MT_PACKET_ID_NO_SKB)
+		pid = MT_PACKET_ID_NO_ACK;
 	mt76_connac2_mac_write_txwi(mdev, txwi_ptr, tx_info->skb, wcid, key,
 				    pid, qid, 0);
 
