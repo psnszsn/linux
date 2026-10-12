@@ -715,6 +715,9 @@ static void mt7921a_dma_enable(struct mt792x_dev *dev)
 			       dev->irq_map->rx.wm2_complete_mask |
 			       MT_INT_MCU_CMD);
 
+	/* cleared when the WFDMA loses its state in deep sleep */
+	mt76_set(dev, MT_WFDMA_DUMMY_CR, MT_WFDMA_NEED_REINIT);
+
 	/* bit 10 is a dummy flag the vendor driver sets with the enables */
 	mt76_set(dev, MT_WFDMA0_GLO_CFG,
 		 MT_WFDMA0_GLO_CFG_TX_DMA_EN | MT_WFDMA0_GLO_CFG_RX_DMA_EN |
@@ -826,6 +829,20 @@ static void mt7921a_dma_flush(struct mt792x_dev *dev)
 	idr_init(&dev->mt76.token);
 }
 
+static void mt7921a_dma_tx_reset(struct mt792x_dev *dev)
+{
+	int i;
+
+	/* the data access categories share one ring */
+	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], true);
+	mt76_queue_reset(dev, dev->mphy.q_tx[MT_TXQ_BE], true);
+
+	for (i = 0; i < __MT_MCUQ_MAX; i++) {
+		mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[i], true);
+		mt76_queue_reset(dev, dev->mt76.q_mcu[i], true);
+	}
+}
+
 /* start the DMA of a freshly powered WFSYS with clean rings */
 static int mt7921a_dma_restart(struct mt792x_dev *dev)
 {
@@ -850,6 +867,111 @@ static int mt7921a_dma_restart(struct mt792x_dev *dev)
 		mt76_queue_rx_reset(dev, i);
 
 	return 0;
+}
+
+/*
+ * Runtime power save: while the host leaves the device idle, the firmware
+ * owns it and lets WFSYS and CONN_INFRA sleep. The WFDMA registers are only
+ * reachable in driver own.
+ */
+static int mt7921a_pm_fw_own(struct mt792x_dev *dev)
+{
+	struct mt76_connac_pm *pm = &dev->pm;
+	struct mt76_dev *mdev = &dev->mt76;
+	int i, ret;
+
+	/* the radio is off: the driver own step only clears the state */
+	if (!to_mt7921a(dev)->wf_on)
+		return 0;
+
+	/*
+	 * A frame came in meanwhile: keep the device awake. The NAPI poll
+	 * finds it in power save and takes it out through the wake work,
+	 * which also restarts the MAC work the power save work stops.
+	 */
+	mt76_for_each_q_rx(mdev, i) {
+		struct mt76_queue *q = &mdev->q_rx[i];
+
+		if (readl(&q->regs->dma_idx) != q->tail) {
+			local_bh_disable();
+			napi_schedule(&mdev->napi[i]);
+			local_bh_enable();
+			return 0;
+		}
+	}
+
+	/* reap what was sent, deep sleep resets the transmit ring indexes */
+	mt76_connac_tx_cleanup(mdev);
+	mt76_queue_tx_cleanup(dev, dev->mphy.q_tx[MT_TXQ_BE], false);
+
+	ret = mt7921a_fw_own(dev);
+	if (ret) {
+		clear_bit(MT76_STATE_PM, &dev->mphy.state);
+		return ret;
+	}
+
+	pm->stats.last_doze_event = jiffies;
+	pm->stats.awake_time += pm->stats.last_doze_event -
+				pm->stats.last_wake_event;
+
+	return 0;
+}
+
+static int mt7921a_pm_drv_own(struct mt792x_dev *dev)
+{
+	struct mt76_connac_pm *pm = &dev->pm;
+	int ret;
+
+	if (to_mt7921a(dev)->wf_on) {
+		ret = mt7921a_drv_own(dev);
+		if (ret)
+			return ret;
+
+		/*
+		 * Deep sleep resets the transmit ring indexes; the hardware
+		 * restores the other WFDMA settings. What was sent was reaped
+		 * before the firmware own.
+		 */
+		if (mt792x_dma_need_reinit(dev)) {
+			mt7921a_dma_tx_reset(dev);
+			mt76_set(dev, MT_WFDMA_DUMMY_CR, MT_WFDMA_NEED_REINIT);
+			pm->stats.lp_wake++;
+		}
+	}
+
+	clear_bit(MT76_STATE_PM, &dev->mphy.state);
+	pm->stats.last_wake_event = jiffies;
+	pm->stats.doze_time += pm->stats.last_wake_event -
+			       pm->stats.last_doze_event;
+
+	return 0;
+}
+
+static irqreturn_t mt7921a_irq_handler(int irq, void *data)
+{
+	struct mt792x_dev *dev = data;
+
+	/* in firmware own, the interrupt status needs driver own first */
+	if (test_bit(MT76_STATE_PM, &dev->mphy.state))
+		return IRQ_WAKE_THREAD;
+
+	return mt792x_irq_handler(irq, data);
+}
+
+static irqreturn_t mt7921a_irq_thread(int irq, void *data)
+{
+	struct mt792x_dev *dev = data;
+
+	mt76_connac_pm_wake(&dev->mphy, &dev->pm);
+	if (!test_bit(MT76_STATE_PM, &dev->mphy.state)) {
+		/* run it before the interrupt is unmasked again */
+		local_bh_disable();
+		tasklet_schedule(&dev->mt76.irq_tasklet);
+		local_bh_enable();
+	}
+	mt76_connac_power_save_sched(&dev->mphy, &dev->pm);
+
+	return IRQ_HANDLED;
 }
 
 /* power WFSYS up and take the MCU over from its boot ROM */
@@ -1009,6 +1131,9 @@ static int mt7921a_mac_reset(struct mt792x_dev *dev)
 	if (!to_mt7921a(dev)->started)
 		return 0;
 
+	/* the WFDMA registers are only reachable in driver own */
+	mt792x_mcu_drv_pmctrl(dev);
+
 	mt76_connac_free_pending_tx_skbs(&dev->pm, NULL);
 
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
@@ -1097,6 +1222,8 @@ static void mt7921a_radio_off(struct mt792x_dev *dev)
 	dev->pm.suspended = true;
 	cancel_delayed_work_sync(&dev->pm.ps_work);
 	mt792x_mcu_drv_pmctrl(dev);
+	/* nothing queues it again with the device awake; let it finish */
+	cancel_work_sync(&dev->pm.wake_work);
 
 	mt7921a_hw_stop(dev);
 	clear_bit(MT76_STATE_PM, &dev->mphy.state);
@@ -1169,8 +1296,8 @@ static int mt7921a_probe(struct platform_device *pdev)
 		.init_reset = mt7921a_init_reset,
 		.reset = mt7921a_mac_reset,
 		.mcu_init = mt7921a_mcu_init,
-		.drv_own = mt7921a_drv_own,
-		.fw_own = mt7921a_fw_own,
+		.drv_own = mt7921a_pm_drv_own,
+		.fw_own = mt7921a_pm_fw_own,
 	};
 	static const struct mt792x_irq_map irq_map = {
 		.host_irq_enable = MT_SOC_HOST_INT_ENA,
@@ -1306,8 +1433,9 @@ static int mt7921a_probe(struct platform_device *pdev)
 
 	mdev->bus_ops->wr(&mdev->mt76, irq_map.host_irq_enable, 0);
 
-	ret = devm_request_irq(dev, irq, mt792x_irq_handler, 0,
-			       KBUILD_MODNAME, mdev);
+	ret = devm_request_threaded_irq(dev, irq, mt7921a_irq_handler,
+					mt7921a_irq_thread, IRQF_ONESHOT,
+					KBUILD_MODNAME, mdev);
 	if (ret)
 		goto err_wf_stop;
 
