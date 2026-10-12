@@ -290,7 +290,9 @@
 #define CLK_TOP_APLL12_DIV_SO2				279
 #define CLK_TOP_APLL12_DIV_SO4				280
 #define CLK_TOP_APLL12_DIV_FMI2S			281
-#define CLK_TOP_NR_CLK					282
+#define CLK_TOP_MD_32K					282
+#define CLK_TOP_MD_26M					283
+#define CLK_TOP_NR_CLK					284
 
 /* INFRA_AO_REG */
 #define CLK_IFRAO_CQ_DMA_FPC				0
