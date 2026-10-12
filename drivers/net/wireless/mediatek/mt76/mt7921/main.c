@@ -781,8 +781,12 @@ static void mt7921_bss_info_changed(struct ieee80211_hw *hw,
 	if (changed & (BSS_CHANGED_QOS | BSS_CHANGED_BEACON_ENABLED))
 		mt7921_mcu_set_tx(dev, vif);
 
-	if (changed & BSS_CHANGED_PS && !mt7921_legacy_mcu(dev))
-		mt7921_mcu_uni_bss_ps(dev, vif);
+	if (changed & BSS_CHANGED_PS) {
+		if (mt7921_legacy_mcu(dev))
+			mt7921_mcu_legacy_set_ps(dev, vif);
+		else
+			mt7921_mcu_uni_bss_ps(dev, vif);
+	}
 
 	if (changed & BSS_CHANGED_CQM)
 		mt7921_mcu_set_rssimonitor(dev, vif);

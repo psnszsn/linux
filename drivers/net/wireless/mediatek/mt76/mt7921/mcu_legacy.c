@@ -77,6 +77,27 @@ int mt7921_mcu_legacy_set_bss(struct mt792x_dev *dev, struct ieee80211_vif *vif,
 				 &req, sizeof(req), false);
 }
 
+#define MT7921_LEGACY_PS_CAM		0	/* continuously awake */
+#define MT7921_LEGACY_PS_FAST		2	/* fast switching power save */
+
+/* power save profile of the BSS of a station interface */
+int mt7921_mcu_legacy_set_ps(struct mt792x_dev *dev, struct ieee80211_vif *vif)
+{
+	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+	struct {
+		u8 bss_idx;
+		u8 ps_profile;
+		u8 rsv[2];
+	} __packed req = {
+		.bss_idx = mvif->bss_conf.mt76.idx,
+		.ps_profile = vif->cfg.ps ? MT7921_LEGACY_PS_FAST :
+					    MT7921_LEGACY_PS_CAM,
+	};
+
+	return mt76_mcu_send_msg(&dev->mt76, MCU_CE_CMD(SET_PS_PROFILE),
+				 &req, sizeof(req), false);
+}
+
 /*
  * Basic settings: receive checksum offload for IP, TCP and UDP, and a single
  * band: dual band concurrency (DBDC) would also use the second data ring.

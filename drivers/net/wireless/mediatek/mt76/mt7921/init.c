@@ -215,11 +215,12 @@ int mt7921_register_device(struct mt792x_dev *dev)
 	dev->pm.stats.last_doze_event = jiffies;
 
 	if (!mt76_is_usb(&dev->mt76) &&
-	    !is_mt7902(&dev->mt76) && !mt7921_legacy_mcu(dev)) {
+	    !is_mt7902(&dev->mt76)) {
 		dev->pm.enable_user = true;
 		dev->pm.enable = true;
-		dev->pm.ds_enable_user = true;
-		dev->pm.ds_enable = true;
+		/* the legacy firmware sleeps without the deep sleep switch */
+		dev->pm.ds_enable_user = !mt7921_legacy_mcu(dev);
+		dev->pm.ds_enable = !mt7921_legacy_mcu(dev);
 	}
 
 	if (!mt76_is_mmio(&dev->mt76))
