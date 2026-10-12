@@ -38,6 +38,8 @@ struct mt7921a_dev {
 	bool wf_on;
 	/* interrupts, NAPI and the transmit worker running */
 	bool hif_on;
+	/* mac80211 started the device */
+	bool started;
 };
 
 static inline struct mt7921a_dev *to_mt7921a(struct mt792x_dev *dev)

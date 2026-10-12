@@ -125,7 +125,15 @@ static int mt7921a_mcu_parse_response(struct mt76_dev *mdev, int cmd,
 static int mt7921a_mcu_send_message(struct mt76_dev *mdev, struct sk_buff *skb,
 				    int cmd, int *seq)
 {
+	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
 	int ret;
+
+	/* the firmware is not running while the radio is off */
+	if (!sdev->wf_on) {
+		dev_kfree_skb(skb);
+		return -ENETDOWN;
+	}
 
 	ret = mt76_connac2_mcu_fill_message(mdev, skb, cmd, seq);
 	if (ret)

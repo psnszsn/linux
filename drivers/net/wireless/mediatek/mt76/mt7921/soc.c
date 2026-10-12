@@ -23,6 +23,7 @@
 #include "../mt76_connac2_mac.h"
 #include "../dma.h"
 #include "mcu.h"
+#include "regd.h"
 
 /*
  * Registers are offsets in the CONNSYS bus at 0x18000000: CONN_INFRA
@@ -1004,6 +1005,10 @@ static int mt7921a_mac_reset(struct mt792x_dev *dev)
 {
 	int err;
 
+	/* a reset queued before the radio was switched off has no work */
+	if (!to_mt7921a(dev)->started)
+		return 0;
+
 	mt76_connac_free_pending_tx_skbs(&dev->pm, NULL);
 
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
@@ -1049,6 +1054,93 @@ static irqreturn_t mt7921a_ccif_irq(int irq, void *data)
 static void mt7921a_release_mem(void *data)
 {
 	of_reserved_mem_device_release(data);
+}
+
+/*
+ * CONNSYS only stays powered for the Wi-Fi function while mac80211 runs the
+ * device: the firmware is started when the device is started and the Wi-Fi
+ * MCU and its share of CONNSYS are powered off when it is stopped, which
+ * includes system suspend.
+ */
+static int mt7921a_radio_on(struct mt792x_dev *dev)
+{
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
+	int ret;
+
+	lockdep_assert_held(&dev->mt76.mutex);
+
+	if (sdev->wf_on)
+		return 0;
+
+	ret = mtk_consys_power_on(sdev->consys, MTK_CONSYS_RADIO_WIFI);
+	if (ret)
+		return ret;
+
+	ret = mt7921a_hw_start(dev);
+	if (ret) {
+		mtk_consys_power_off(sdev->consys, MTK_CONSYS_RADIO_WIFI);
+		return ret;
+	}
+
+	dev->pm.suspended = false;
+
+	return 0;
+}
+
+static void mt7921a_radio_off(struct mt792x_dev *dev)
+{
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
+
+	lockdep_assert_held(&dev->mt76.mutex);
+
+	/* no more power save or reset work, and the MCU awake */
+	dev->pm.suspended = true;
+	cancel_delayed_work_sync(&dev->pm.ps_work);
+	mt792x_mcu_drv_pmctrl(dev);
+
+	mt7921a_hw_stop(dev);
+	clear_bit(MT76_STATE_PM, &dev->mphy.state);
+	mtk_consys_power_off(sdev->consys, MTK_CONSYS_RADIO_WIFI);
+}
+
+static int mt7921a_start(struct ieee80211_hw *hw)
+{
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
+	int ret;
+
+	mutex_lock(&dev->mt76.mutex);
+	ret = mt7921a_radio_on(dev);
+	sdev->started = !ret;
+	mutex_unlock(&dev->mt76.mutex);
+	if (ret)
+		return ret;
+
+	/* apply a regulatory change that came while the radio was off */
+	mt7921_mcu_regd_update(dev, dev->mt76.alpha2, dev->country_ie_env);
+
+	ret = mt7921_ops.start(hw);
+	if (ret) {
+		mutex_lock(&dev->mt76.mutex);
+		sdev->started = false;
+		mt7921a_radio_off(dev);
+		mutex_unlock(&dev->mt76.mutex);
+	}
+
+	return ret;
+}
+
+static void mt7921a_stop(struct ieee80211_hw *hw, bool suspend)
+{
+	struct mt792x_dev *dev = mt792x_hw_dev(hw);
+	struct mt7921a_dev *sdev = to_mt7921a(dev);
+
+	mt7921_ops.stop(hw, suspend);
+
+	mutex_lock(&dev->mt76.mutex);
+	sdev->started = false;
+	mt7921a_radio_off(dev);
+	mutex_unlock(&dev->mt76.mutex);
 }
 
 static int mt7921a_probe(struct platform_device *pdev)
@@ -1196,6 +1288,9 @@ static int mt7921a_probe(struct platform_device *pdev)
 	bus_ops->rmw = mt7921a_rmw;
 	mdev->mt76.bus = bus_ops;
 
+	ops->start = mt7921a_start;
+	ops->stop = mt7921a_stop;
+
 	ret = mtk_consys_power_on(consys, MTK_CONSYS_RADIO_WIFI);
 	if (ret)
 		goto err_free_dev;
@@ -1231,6 +1326,13 @@ static int mt7921a_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_dma_cleanup;
 
+	/* the radio stays off until mac80211 starts the device */
+	flush_work(&mdev->init_work);
+	mutex_lock(&mdev->mt76.mutex);
+	if (!sdev->started)
+		mt7921a_radio_off(mdev);
+	mutex_unlock(&mdev->mt76.mutex);
+
 	return 0;
 
 err_dma_cleanup:
@@ -1265,8 +1367,7 @@ static void mt7921a_remove(struct platform_device *pdev)
 	skb_queue_purge(&dev->legacy_ba_events);
 
 	mutex_lock(&dev->mt76.mutex);
-	mt7921a_hw_stop(dev);
-	mtk_consys_power_off(sdev->consys, MTK_CONSYS_RADIO_WIFI);
+	mt7921a_radio_off(dev);
 	mutex_unlock(&dev->mt76.mutex);
 
 	set_bit(MT76_REMOVED, &dev->mphy.state);
@@ -1290,6 +1391,8 @@ static struct platform_driver mt7921a_driver = {
 	.driver = {
 		.name = KBUILD_MODNAME,
 		.of_match_table = mt7921a_of_match,
+		/* the probe starts and calibrates the radio once */
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 	},
 	.probe = mt7921a_probe,
 	.remove = mt7921a_remove,
