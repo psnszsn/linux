@@ -1125,6 +1125,16 @@
 			status = "disabled";
 		};
 
+		apu: apu@190e1000 {
+			compatible = "mediatek,mt6878-apu";
+			reg = <0x190e1000 0x1000>, <0x190f0000 0x1000>,
+			      <0x19010000 0x1000>;
+			reg-names = "mbox", "rpc", "iommu";
+			interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,spm = <&scpsys>;
+			status = "disabled";
+		};
+
 		camsys: clock-controller@1a000000 {
 			compatible = "mediatek,mt6878-camsys-main", "syscon";
 			reg = <0x1a000000 0x1000>;
