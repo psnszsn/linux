@@ -297,6 +297,11 @@ static void mt7921_stop(struct ieee80211_hw *hw, bool suspend)
 			return;
 	}
 
+	if (mt7921_legacy_mcu(dev)) {
+		cancel_work_sync(&dev->legacy_ba_work);
+		skb_queue_purge(&dev->legacy_ba_events);
+	}
+
 	mt792x_stop(hw, false);
 }
 
@@ -1033,7 +1038,10 @@ mt7921_ampdu_action(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 
 	mtxq = (struct mt76_txq *)txq->drv_priv;
 
-	/* the legacy firmware sets up block ack sessions itself */
+	/*
+	 * The legacy firmware sets up block ack sessions itself and reports
+	 * the receive ones, see mt7921_mcu_legacy_ba_work().
+	 */
 	if (mt7921_legacy_mcu(dev))
 		return -EOPNOTSUPP;
 

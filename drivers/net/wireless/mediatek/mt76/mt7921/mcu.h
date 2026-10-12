@@ -46,6 +46,12 @@ enum {
 	MCU_CE_CMD_SET_COUNTRY_POWER_LIMIT = 0x49,
 };
 
+/* events of the legacy firmware */
+enum {
+	MCU_EVENT_RX_ADDBA = 0x0a,
+	MCU_EVENT_RX_DELBA = 0x0b,
+};
+
 /* ext event table */
 enum {
 	MCU_EXT_EVENT_RATE_REPORT = 0x87,

@@ -243,6 +243,7 @@ int mt7921_mcu_legacy_set_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
 			      enum mt7921_roc_req type, u8 token_id);
 int mt7921_mcu_legacy_abort_roc(struct mt792x_phy *phy, struct mt792x_vif *vif,
 				u8 token_id);
+void mt7921_mcu_legacy_ba_work(struct work_struct *work);
 bool mt7921_mcu_legacy_rx_event(struct mt792x_dev *dev, struct sk_buff *skb);
 int mt7921_set_channel(struct mt76_phy *mphy);
 int mt7921_mcu_set_bss_pm(struct mt792x_dev *dev, struct ieee80211_vif *vif,

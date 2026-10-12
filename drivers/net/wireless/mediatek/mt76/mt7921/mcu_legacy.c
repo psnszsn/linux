@@ -1305,12 +1305,95 @@ static void mt7921_legacy_bss_absence_event(struct mt792x_dev *dev,
 		ieee80211_wake_queues(mt76_hw(dev));
 }
 
+/*
+ * Block ack: the firmware answers the requests of the peer and only reports
+ * the receive sessions, so that the frames are reordered.
+ */
+struct mt7921_legacy_rx_addba_event {
+	u8 sta_idx;
+	u8 dialog_token;
+	__le16 param_set;
+	__le16 timeout;
+	__le16 ssn;
+} __packed;
+
+struct mt7921_legacy_rx_delba_event {
+	u8 sta_idx;
+	u8 tid;
+	u8 rsv[2];
+} __packed;
+
+void mt7921_mcu_legacy_ba_work(struct work_struct *work)
+{
+	struct mt792x_dev *dev = container_of(work, struct mt792x_dev,
+					      legacy_ba_work);
+	struct sk_buff *skb;
+
+	while ((skb = skb_dequeue(&dev->legacy_ba_events))) {
+		struct mt76_connac2_mcu_rxd *rxd = (void *)skb->data;
+		struct mt76_wcid *wcid;
+		u8 eid = rxd->eid, idx;
+		unsigned int len;
+
+		if (eid == MCU_EVENT_RX_ADDBA)
+			len = sizeof(struct mt7921_legacy_rx_addba_event);
+		else
+			len = sizeof(struct mt7921_legacy_rx_delba_event);
+
+		if (!skb_pull(skb, sizeof(*rxd)) || skb->len < len) {
+			dev_kfree_skb(skb);
+			continue;
+		}
+
+		/* both events start with the station index */
+		idx = skb->data[0];
+
+		mt792x_mutex_acquire(dev);
+
+		wcid = rcu_dereference_protected(dev->mt76.wcid[idx],
+					lockdep_is_held(&dev->mt76.mutex));
+		if (!wcid || !wcid->sta)
+			goto next;
+
+		if (eid == MCU_EVENT_RX_ADDBA) {
+			struct mt7921_legacy_rx_addba_event *ev;
+			u16 param, size;
+
+			ev = (struct mt7921_legacy_rx_addba_event *)skb->data;
+			param = le16_to_cpu(ev->param_set);
+			size = u16_get_bits(param,
+					    IEEE80211_ADDBA_PARAM_BUF_SIZE_MASK);
+
+			mt76_rx_aggr_start(&dev->mt76, wcid,
+					   u16_get_bits(param,
+							IEEE80211_ADDBA_PARAM_TID_MASK),
+					   IEEE80211_SEQ_TO_SN(le16_to_cpu(ev->ssn)),
+					   size ?: IEEE80211_MAX_AMPDU_BUF_HT);
+		} else {
+			struct mt7921_legacy_rx_delba_event *ev;
+
+			ev = (struct mt7921_legacy_rx_delba_event *)skb->data;
+			if (ev->tid < IEEE80211_NUM_TIDS)
+				mt76_rx_aggr_stop(&dev->mt76, wcid, ev->tid);
+		}
+next:
+		mt792x_mutex_release(dev);
+
+		dev_kfree_skb(skb);
+	}
+}
+
 /* Return true when the event was consumed. */
 bool mt7921_mcu_legacy_rx_event(struct mt792x_dev *dev, struct sk_buff *skb)
 {
 	struct mt76_connac2_mcu_rxd *rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
 
 	switch (rxd->eid) {
+	case MCU_EVENT_RX_ADDBA:
+	case MCU_EVENT_RX_DELBA:
+		skb_queue_tail(&dev->legacy_ba_events, skb);
+		ieee80211_queue_work(mt76_hw(dev), &dev->legacy_ba_work);
+		return true;
 	case MCU_EVENT_ROC:
 		if (skb_pull(skb, sizeof(*rxd)))
 			mt7921_legacy_roc_event(dev, skb);

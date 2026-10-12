@@ -1261,6 +1261,8 @@ static void mt7921a_remove(struct platform_device *pdev)
 	cancel_delayed_work_sync(&pm->ps_work);
 	cancel_work_sync(&pm->wake_work);
 	cancel_work_sync(&dev->reset_work);
+	cancel_work_sync(&dev->legacy_ba_work);
+	skb_queue_purge(&dev->legacy_ba_events);
 
 	mutex_lock(&dev->mt76.mutex);
 	mt7921a_hw_stop(dev);

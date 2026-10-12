@@ -264,6 +264,10 @@ struct mt792x_dev {
 	wait_queue_head_t wait;
 
 	struct work_struct init_work;
+
+	/* receive block ack events of firmware without unified commands */
+	struct sk_buff_head legacy_ba_events;
+	struct work_struct legacy_ba_work;
 	struct work_struct usb_reset_work;
 	atomic_t usb_reset_pending;
 

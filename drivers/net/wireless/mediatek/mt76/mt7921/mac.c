@@ -684,6 +684,10 @@ void mt7921_mac_reset_work(struct work_struct *work)
 	dev->hw_full_reset = true;
 	ieee80211_stop_queues(hw);
 
+	if (mt7921_legacy_mcu(dev)) {
+		cancel_work_sync(&dev->legacy_ba_work);
+		skb_queue_purge(&dev->legacy_ba_events);
+	}
 	cancel_delayed_work_sync(&dev->mphy.mac_work);
 	cancel_delayed_work_sync(&pm->ps_work);
 	cancel_work_sync(&pm->wake_work);

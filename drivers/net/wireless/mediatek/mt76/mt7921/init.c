@@ -247,6 +247,8 @@ int mt7921_register_device(struct mt792x_dev *dev)
 		hw->wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
 		hw->wiphy->iface_combinations = NULL;
 		hw->wiphy->n_iface_combinations = 0;
+		INIT_WORK(&dev->legacy_ba_work, mt7921_mcu_legacy_ba_work);
+		skb_queue_head_init(&dev->legacy_ba_events);
 	}
 	dev->mphy.sband_2g.sband.ht_cap.cap |=
 			IEEE80211_HT_CAP_LDPC_CODING |
