@@ -90,6 +90,15 @@
 /* SPM wake event of the last deep sleep */
 #define SPM_WAKE_EVENT		0x634
 
+/*
+ * Latched SPM wake events. Every transmit doorbell of the modem data path
+ * latches the AP2AP peer wake-up event, and nothing clears it: left set,
+ * it ends each deep sleep right away. It reports AP activity, so it is
+ * cleared once the last CPU enters the sleep.
+ */
+#define SPM_WAKEUP_EVENT_CLEAR	0x814
+#define SPM_WAKE_AP2AP_PEER	BIT(26)
+
 /* Hardware voter: AP vote for the MM_INFRA power domain */
 #define HWV_MM_INFRA_SET	0x198
 #define HWV_MM_INFRA		BIT(0)
@@ -230,8 +239,10 @@ int mt6878_lpm_s2idle_enter(void)
 	}
 
 	cpumask_set_cpu(cpu, &entered_cpus);
-	if (cpumask_equal(&entered_cpus, cpu_online_mask))
+	if (cpumask_equal(&entered_cpus, cpu_online_mask)) {
 		all_cpus_entered = true;
+		writel(SPM_WAKE_AP2AP_PEER, lpm->spm + SPM_WAKEUP_EVENT_CLEAR);
+	}
 
 	raw_spin_unlock(&mt6878_lpm_lock);
 
