@@ -99,6 +99,27 @@ void ccci_ccif_clocks_off(struct mtk_ccci *ccci)
 	ccci->ccif_clks_on = 0;
 }
 
+/*
+ * No driver here takes the coexistence messages of the modem on the CCIF4
+ * and CCIF5 (the Wi-Fi and Bluetooth drivers do not use them). Left
+ * pending, they keep the CCIF requesting the 26 MHz clock and VCORE, and
+ * the system cannot reach its deep sleep states while the modem runs:
+ * drop them before sleeping.
+ */
+void ccci_ccif_drop_conn_msgs(struct mtk_ccci *ccci)
+{
+	void __iomem *ap[] = { ccci->ccif4_ap, ccci->ccif5_ap };
+	unsigned int i;
+	u32 ch;
+
+	/* Their modem sides are clocked from the fifth CCIF clock on */
+	for (i = 0; i < ARRAY_SIZE(ap) && 4 + i < ccci->ccif_clks_on; i++) {
+		ch = readl(ap[i] + APCCIF_RCHNUM);
+		if (ch)
+			writel(ch, ap[i] + APCCIF_ACK);
+	}
+}
+
 static void ccci_queue_rx(struct mtk_ccci *ccci)
 {
 	if (!READ_ONCE(ccci->stopping) && !READ_ONCE(ccci->pm_suspended))

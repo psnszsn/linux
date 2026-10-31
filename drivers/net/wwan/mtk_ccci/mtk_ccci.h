@@ -288,6 +288,7 @@ int ccci_rings_init(struct mtk_ccci *ccci);
 void ccci_ccif_hw_reset(struct mtk_ccci *ccci);
 int ccci_ccif_clocks_on(struct mtk_ccci *ccci);
 void ccci_ccif_clocks_off(struct mtk_ccci *ccci);
+void ccci_ccif_drop_conn_msgs(struct mtk_ccci *ccci);
 void ccci_ccif_send(struct mtk_ccci *ccci, unsigned int ch);
 irqreturn_t ccci_ccif_isr(int irq, void *data);
 irqreturn_t ccci_wdt_isr(int irq, void *data);

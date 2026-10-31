@@ -424,6 +424,7 @@ static int ccci_suspend_noirq(struct device *dev)
 		return -EBUSY;
 
 	ccci_dpmaif_suspend_noirq(ccci->dpmaif);
+	ccci_ccif_drop_conn_msgs(ccci);
 
 	return 0;
 }
