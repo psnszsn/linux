@@ -34,6 +34,7 @@ struct vtdr6130a {
 	struct gpio_desc *vddio_gpio;
 	struct gpio_desc *vci_gpio;
 	struct gpio_desc *dvdd_gpio;
+	bool powered;
 };
 
 static inline struct vtdr6130a *to_vtdr6130a(struct drm_panel *panel)
@@ -47,33 +48,39 @@ static inline struct vtdr6130a *to_vtdr6130a(struct drm_panel *panel)
  */
 #define VTDR6130A_PPS_LEN	94
 
+/*
+ * The waits are minimums from the vendor sequence; fsleep() keeps the short
+ * ones from rounding up to whole scheduler ticks.
+ */
 static void vtdr6130a_power_on(struct vtdr6130a *ctx)
 {
-	msleep(1);
+	fsleep(1000);
 	gpiod_set_value_cansleep(ctx->vddio_gpio, 1);
-	msleep(5);
+	fsleep(5000);
 	gpiod_set_value_cansleep(ctx->vci_gpio, 1);
-	msleep(10);
+	fsleep(10000);
 	gpiod_set_value_cansleep(ctx->dvdd_gpio, 1);
-	msleep(5);
+	fsleep(5000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	msleep(5);
+	fsleep(5000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(30);
+	fsleep(30000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	msleep(30);
+	fsleep(30000);
+	ctx->powered = true;
 }
 
 static void vtdr6130a_power_off(struct vtdr6130a *ctx)
 {
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(1);
+	fsleep(1000);
 	gpiod_set_value_cansleep(ctx->dvdd_gpio, 0);
-	msleep(1);
+	fsleep(1000);
 	gpiod_set_value_cansleep(ctx->vci_gpio, 0);
-	msleep(5);
+	fsleep(5000);
 	gpiod_set_value_cansleep(ctx->vddio_gpio, 0);
-	msleep(2);
+	fsleep(2000);
+	ctx->powered = false;
 }
 
 /*
@@ -130,10 +137,14 @@ static int vtdr6130a_on(struct vtdr6130a *ctx)
 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xff, 0x5a, 0x00);
 	mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xf0, 0xaa, 0x00);
 
+	/*
+	 * The vendor driver waits 120 ms here and 50 ms after display on. The
+	 * panel shows correct frames after 20 ms and none, which halves the
+	 * time to turn the screen on; keep twice that margin here.
+	 */
 	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 120);
+	mipi_dsi_usleep_range(&dsi_ctx, 40000, 41000);
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
-	mipi_dsi_msleep(&dsi_ctx, 50);
 
 	return dsi_ctx.accum_err;
 }
@@ -156,10 +167,12 @@ static int vtdr6130a_prepare(struct drm_panel *panel)
 	/*
 	 * The bootloader hands over with the panel powered. Running the init
 	 * sequence on a live panel leaves its TE output off, and TE paces
-	 * every frame, so always start from a full power cycle.
+	 * every frame, so start that panel from a full power cycle.
 	 */
-	vtdr6130a_power_off(ctx);
-	msleep(20);
+	if (ctx->powered) {
+		vtdr6130a_power_off(ctx);
+		msleep(20);
+	}
 	vtdr6130a_power_on(ctx);
 
 	ret = vtdr6130a_on(ctx);
@@ -341,6 +354,8 @@ static int vtdr6130a_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get dvdd-gpios\n");
 
 	ctx->dsi = dsi;
+	/* Left on by the bootloader */
+	ctx->powered = true;
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
