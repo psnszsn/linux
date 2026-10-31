@@ -13,6 +13,7 @@
 #include <linux/spmi.h>
 
 #define MT6363_SWCID			0x0b
+#define MT6363_TOP_INT_STATUS1		0x4e
 #define MT6363_RCS_INT_DONE		0x41b
 #define MT6363_BUCK_TOP_INT_CON0	0x1411
 #define MT6363_BUCK_TOP_INT_STATUS0	0x141d
@@ -75,6 +76,26 @@ static int mt6363_irq_done(void *irq_drv_data)
 	return regmap_write(irq_drv_data, MT6363_RCS_INT_DONE, 1);
 }
 
+/*
+ * After sending an interrupt message the PMIC sends no other one until
+ * RCS_INT_DONE is written. A message lost before an interrupt was enabled,
+ * as around boot, leaves it waiting with its interrupts latched, and an
+ * RCS_INT_DONE written while nothing is pending does not release it.
+ * Write it again whenever the enabled interrupts change.
+ */
+static int mt6363_irq_mask_sync(int index, unsigned int mask_buf_def,
+				unsigned int mask_buf, void *irq_drv_data)
+{
+	int ret;
+
+	ret = regmap_update_bits(irq_drv_data, mt6363_irq_con_regs[index],
+				 mask_buf_def, ~mask_buf);
+	if (ret || index != ARRAY_SIZE(mt6363_irq_con_regs) - 1)
+		return ret;
+
+	return mt6363_irq_done(irq_drv_data);
+}
+
 static const struct regmap_irq_chip mt6363_irq_chip = {
 	.name = "mt6363",
 	.status_base = MT6363_BUCK_TOP_INT_STATUS0,
@@ -85,6 +106,7 @@ static const struct regmap_irq_chip mt6363_irq_chip = {
 	.irqs = mt6363_irqs,
 	.num_irqs = ARRAY_SIZE(mt6363_irqs),
 	.get_irq_reg = mt6363_irq_get_reg,
+	.handle_mask_sync = mt6363_irq_mask_sync,
 	.handle_post_irq = mt6363_irq_done,
 };
 
@@ -122,7 +144,7 @@ static int mt6363_probe(struct spmi_device *sdev)
 	struct regmap_irq_chip_data *irq_data;
 	struct regmap_irq_chip *chip;
 	struct regmap *map;
-	unsigned int id;
+	unsigned int id, done, top;
 	int irq, ret, i;
 
 	irq = of_irq_get(dev->of_node, 0);
@@ -143,6 +165,11 @@ static int mt6363_probe(struct spmi_device *sdev)
 	if (!chip)
 		return -ENOMEM;
 	chip->irq_drv_data = map;
+
+	if (!regmap_read(map, MT6363_RCS_INT_DONE, &done) &&
+	    !regmap_read(map, MT6363_TOP_INT_STATUS1, &top))
+		dev_info(dev, "interrupt state at probe: RCS done %#x, top %#x\n",
+			 done, top);
 
 	/*
 	 * Disable and clear all interrupts left enabled by the firmware, then
@@ -170,6 +197,14 @@ static int mt6363_probe(struct spmi_device *sdev)
 				    regmap_irq_get_domain(irq_data));
 }
 
+/* A message lost while the system slept would stop all PMIC interrupts */
+static int mt6363_resume(struct device *dev)
+{
+	return mt6363_irq_done(dev_get_regmap(dev, NULL));
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(mt6363_pm_ops, NULL, mt6363_resume);
+
 static const struct of_device_id mt6363_of_match[] = {
 	{ .compatible = "mediatek,mt6363" },
 	{ }
@@ -181,6 +216,7 @@ static struct spmi_driver mt6363_driver = {
 	.driver = {
 		.name = "mt6363",
 		.of_match_table = mt6363_of_match,
+		.pm = pm_sleep_ptr(&mt6363_pm_ops),
 	},
 };
 module_spmi_driver(mt6363_driver);
