@@ -21,6 +21,7 @@
 #define MTK_SCPD_SKIP_IF_ON		BIT(14)
 #define MTK_SCPD_NO_POWER_OFF		BIT(15)
 #define MTK_SCPD_SYSTEM_SLEEP_OFF	BIT(16)
+#define MTK_SCPD_EXT_BUCK_ISO_AFTER_OFF	BIT(17)
 #define MTK_SCPD_CAPS(_scpd, _x)	((_scpd)->data ?		\
 					 (_scpd)->data->caps & (_x) :	\
 					 (_scpd)->hwv_data->caps & (_x))

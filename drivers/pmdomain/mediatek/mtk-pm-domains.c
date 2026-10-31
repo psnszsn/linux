@@ -917,6 +917,7 @@ err_reg:
 static int scpsys_power_off_internal(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
+	bool late_buck_iso = MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO_AFTER_OFF);
 	bool tmp;
 	int ret;
 
@@ -928,7 +929,8 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 	if (ret < 0)
 		return ret;
 
-	if (pd->data->ext_buck_iso_offs && MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO))
+	if (!late_buck_iso && pd->data->ext_buck_iso_offs &&
+	    MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO))
 		regmap_set_bits(scpsys->base, pd->data->ext_buck_iso_offs,
 				pd->data->ext_buck_iso_mask);
 
@@ -952,6 +954,15 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 	}
 	if (ret < 0)
 		return ret;
+
+	/* The MT6878 modem must acknowledge power-off before buck isolation. */
+	if (late_buck_iso && pd->data->ext_buck_iso_offs &&
+	    MTK_SCPD_CAPS(pd, MTK_SCPD_EXT_BUCK_ISO)) {
+		ret = regmap_set_bits(scpsys->base, pd->data->ext_buck_iso_offs,
+				      pd->data->ext_buck_iso_mask);
+		if (ret)
+			return ret;
+	}
 
 	clk_bulk_disable_unprepare(pd->num_clks, pd->clks);
 
