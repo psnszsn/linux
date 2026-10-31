@@ -13,3 +13,4 @@ obj-$(CONFIG_MTK_SOCINFO) += mtk-socinfo.o
 obj-$(CONFIG_MTK_MT6878_LPM) += mt6878-lpm.o
 obj-$(CONFIG_MTK_MT6878_APU) += mt6878-apu.o
 obj-$(CONFIG_MTK_MT6878_PD_HOLDER) += mt6878-pd-holder.o
+obj-$(CONFIG_MTK_LK_ROOT_RESTORE) += mtk-lk-root.o

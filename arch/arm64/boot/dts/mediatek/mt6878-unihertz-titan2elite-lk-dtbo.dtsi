@@ -21,6 +21,8 @@
  *
  * Fragments with target-path = "/" cannot be redirected: they add a few
  * driverless root nodes and set the root compatible to "agold,hw_info".
+ * LK also sets the model to "MT6878". The kernel puts back the root
+ * compatible and model kept in lk-saved-root (CONFIG_MTK_LK_ROOT_RESTORE).
  */
 
 / {
@@ -102,5 +104,12 @@
 		topckgen_clk: topckgen-clk { };
 		wlan7207c: wlan7207c { };
 		wlan7207h: wlan7207h { };
+	};
+
+	/* The root compatible and model of mt6878-unihertz-titan2elite.dts */
+	lk-saved-root {
+		status = "disabled";
+		compatible = "unihertz,titan2elite", "mediatek,mt6878";
+		model = "Unihertz Titan 2 Elite";
 	};
 };
