@@ -248,6 +248,8 @@ struct mtk_ccci {
 	spinlock_t irq_lock;		/* pending and seen */
 	unsigned long pending;
 	unsigned long seen;
+	unsigned long wake_ch;		/* channels that rang in system sleep */
+	unsigned int wake_log;		/* packets left to log after a wakeup */
 	atomic_t wdt_fired;
 	struct workqueue_struct *wq;
 	struct work_struct rx_work;

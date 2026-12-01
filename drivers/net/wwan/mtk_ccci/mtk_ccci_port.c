@@ -202,9 +202,21 @@ void ccci_at_remove_work(struct work_struct *work)
 		wwan_remove_port(port);
 }
 
+/* DIAGNOSTIC: what the modem sends that no service takes */
+static void ccci_port_dropped(struct mtk_ccci *ccci, const struct ccci_header *h,
+			      const u8 *pkt, u32 len)
+{
+	u32 blen = len > CCCI_HEADER_LEN ? len - CCCI_HEADER_LEN : 0;
+
+	dev_info_ratelimited(ccci->dev, "dropped: channel %u len %u data %#x %#x arg %#x %*ph\n",
+			     le16_to_cpu(h->channel), len, le32_to_cpu(h->data[0]),
+			     le32_to_cpu(h->data[1]), le32_to_cpu(h->reserved),
+			     (int)min_t(u32, blen, 32), pkt + CCCI_HEADER_LEN);
+}
+
 /* SWTP: the board runs a fixed TX power mode */
 static bool ccci_system_rx(struct mtk_ccci *ccci, const struct ccci_header *h,
-			   u32 len)
+			   const u8 *pkt, u32 len)
 {
 	struct ccci_header reply = {
 		.data = { cpu_to_le32(CCCI_MAGIC), cpu_to_le32(MD_SW_MD1_TX_POWER) },
@@ -214,8 +226,10 @@ static bool ccci_system_rx(struct mtk_ccci *ccci, const struct ccci_header *h,
 
 	if (le32_to_cpu(h->data[0]) != CCCI_MAGIC ||
 	    le32_to_cpu(h->data[1]) != MD_SW_TX_POWER_QUERY ||
-	    len != CCCI_HEADER_LEN)
+	    len != CCCI_HEADER_LEN) {
+		ccci_port_dropped(ccci, h, pkt, len);
 		return true;
+	}
 
 	if (ccci_ring_tx(ccci, CCCI_TXQ_SYSTEM, &reply, NULL, 0) == -EAGAIN) {
 		mod_delayed_work(ccci->wq, &ccci->rpc_retry,
@@ -266,8 +280,13 @@ static void ccci_at_rx(struct mtk_ccci *ccci, const u8 *pkt, u32 len)
 {
 	struct sk_buff *skb;
 
-	if (!ccci->at_port || !ccci->at_open || len <= CCCI_HEADER_LEN)
+	if (!ccci->at_port || !ccci->at_open || len <= CCCI_HEADER_LEN) {
+		dev_info_ratelimited(ccci->dev, "dropped: AT len %u (port %s) %*pE\n", len,
+				     ccci->at_open ? "open" : "closed",
+				     (int)min_t(u32, len > CCCI_HEADER_LEN ? len - CCCI_HEADER_LEN : 0, 64),
+				     pkt + CCCI_HEADER_LEN);
 		return;
+	}
 
 	skb = alloc_skb(len - CCCI_HEADER_LEN, GFP_KERNEL);
 	if (!skb)
@@ -285,7 +304,7 @@ bool ccci_port_rx(struct mtk_ccci *ccci, const struct ccci_header *h,
 {
 	switch (le16_to_cpu(h->channel)) {
 	case CCCI_SYSTEM_RX:
-		return ccci_system_rx(ccci, h, len);
+		return ccci_system_rx(ccci, h, pkt, len);
 	case CCCI_RPC_RX:
 		return ccci_rpc_rx(ccci, h, pkt + CCCI_HEADER_LEN,
 				   len - CCCI_HEADER_LEN);
@@ -294,7 +313,10 @@ bool ccci_port_rx(struct mtk_ccci *ccci, const struct ccci_header *h,
 	case CCCI_AT_RX:
 		ccci_at_rx(ccci, pkt, len);
 		return true;
+	case CCCI_CONTROL_RX:
+		return true;
 	default:
+		ccci_port_dropped(ccci, h, pkt, len);
 		return true;
 	}
 }

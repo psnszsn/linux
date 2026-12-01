@@ -146,6 +146,8 @@ irqreturn_t ccci_ccif_isr(int irq, void *data)
 	spin_lock(&ccci->irq_lock);
 	ccci->pending |= ch;
 	ccci->seen |= ch;
+	if (READ_ONCE(ccci->pm_suspended))
+		ccci->wake_ch |= ch;
 	spin_unlock(&ccci->irq_lock);
 
 	pm_wakeup_event(ccci->dev, CCCI_WAKEUP_MS);
@@ -339,6 +341,18 @@ static bool ccci_ring_rx(struct mtk_ccci *ccci, unsigned int q)
 			break;
 		ccci_ring_read(buf, (read + sizeof(head)) % size, plen, size, pkt);
 		memcpy(&h, pkt, sizeof(h));
+
+		/* Tell what the modem had to say when it woke the system */
+		if (ccci->wake_log) {
+			u16 wch = le16_to_cpu(h.channel);
+
+			ccci->wake_log--;
+			dev_info(ccci->dev, "wakeup: queue %u channel %u len %u msg %#x arg %#x %*pE\n",
+				 q, wch, plen, le32_to_cpu(h.data[1]),
+				 le32_to_cpu(h.reserved),
+				 wch == CCCI_AT_RX ? (int)min_t(u32, plen - CCCI_HEADER_LEN, 64) : 0,
+				 pkt + CCCI_HEADER_LEN);
+		}
 
 		/* A service that cannot take it now keeps it in the ring */
 		if (!ccci_port_rx(ccci, &h, pkt, plen))

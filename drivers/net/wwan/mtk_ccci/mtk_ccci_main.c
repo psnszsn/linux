@@ -351,14 +351,24 @@ out:
 static int ccci_resume_early(struct device *dev)
 {
 	struct mtk_ccci *ccci = dev_get_drvdata(dev);
+	unsigned long flags, wake_ch;
 
 	if (!ccci->pm_suspended)
 		return 0;
 
 	ccci_dpmaif_resume(ccci->dpmaif);
 
+	spin_lock_irqsave(&ccci->irq_lock, flags);
+	wake_ch = ccci->wake_ch;
+	ccci->wake_ch = 0;
+	spin_unlock_irqrestore(&ccci->irq_lock, flags);
+
 	mutex_lock(&ccci->ring_lock);
 	WRITE_ONCE(ccci->pm_suspended, false);
+	if (wake_ch) {
+		dev_info(dev, "wakeup: ccif channels %#lx\n", wake_ch);
+		ccci->wake_log = 8;
+	}
 	mutex_unlock(&ccci->ring_lock);
 
 	/* Drain the rings, whatever the modem wrote while the AP slept */
