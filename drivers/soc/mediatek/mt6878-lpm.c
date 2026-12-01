@@ -91,6 +91,12 @@
 #define SPM_WAKE_EVENT		0x634
 
 /*
+ * The SPM's own timer: the firmware bounds one deep sleep at 5370 s. It
+ * needs no kernel action, so the sleep starts again without a resume.
+ */
+#define SPM_WAKE_PCM_TIMER	BIT(0)
+
+/*
  * Latched SPM wake events. Every transmit doorbell of the modem data path
  * latches the AP2AP peer wake-up event, and nothing clears it: left set,
  * it ends each deep sleep right away. It reports AP activity, so it is
@@ -119,6 +125,7 @@ struct mt6878_lpm {
 	bool prepared;
 	bool univ_released;
 	unsigned long cycles;
+	unsigned long timer_wakes;
 	u32 wake_event;
 };
 
@@ -261,8 +268,13 @@ void mt6878_lpm_s2idle_exit(int result)
 
 	wake = all_cpus_entered;
 	if (wake) {
-		cycle_complete = true;
 		lpm->wake_event = readl(lpm->spm + SPM_WAKE_EVENT);
+		if (lpm->wake_event == SPM_WAKE_PCM_TIMER) {
+			lpm->timer_wakes++;
+			wake = false;
+		} else {
+			cycle_complete = true;
+		}
 	}
 	all_cpus_entered = false;
 	cpumask_clear_cpu(cpu, &entered_cpus);
@@ -551,8 +563,9 @@ static ssize_t lpm_stats_show(struct device *dev,
 {
 	struct mt6878_lpm *lpm = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "cycles=%lu wake=%#x\n",
-			  READ_ONCE(lpm->cycles), READ_ONCE(lpm->wake_event));
+	return sysfs_emit(buf, "cycles=%lu wake=%#x timer_wakes=%lu\n",
+			  READ_ONCE(lpm->cycles), READ_ONCE(lpm->wake_event),
+			  READ_ONCE(lpm->timer_wakes));
 }
 static DEVICE_ATTR_RO(lpm_stats);
 
